@@ -1,0 +1,11 @@
+schedule: v1
+id: telegram-nudge
+kind: script
+command:
+  - /home/quartermeat/.local/bin/agent-bridge
+  - telegram
+  - nudge
+cwd: /home/quartermeat
+on_calendar: '*:0/15'
+timeout: 1m
+description: Remind me about waiting agent approvals

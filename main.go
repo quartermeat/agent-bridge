@@ -88,7 +88,7 @@ func runAs(executable string, args []string) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log")
+		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|telegram|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log")
 	}
 	switch args[0] {
 	case "start":
@@ -107,6 +107,8 @@ func run(args []string) error {
 		return localQueueCommand(args[1:])
 	case "schedule":
 		return scheduleCommand(args[1:])
+	case "telegram":
+		return telegramCommand(args[1:])
 	case "approvals":
 		return combinedApprovalsCommand(args[1:])
 	case "approve", "deny":
