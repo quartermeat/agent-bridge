@@ -18,41 +18,42 @@ import (
 )
 
 type Job struct {
-	ID             string      `json:"id"`
-	Name           string      `json:"name"`
-	Provider       string      `json:"provider,omitempty"`
-	Agent          string      `json:"agent"`
-	Role           string      `json:"role"`
-	Profile        string      `json:"profile,omitempty"`
-	Model          string      `json:"model,omitempty"`
-	Effort         string      `json:"effort,omitempty"`
-	TimeLimit      string      `json:"time_limit,omitempty"`
-	Substitution   string      `json:"substitution,omitempty"`
-	FallbackFor    string      `json:"fallback_for,omitempty"`
-	Depth          int         `json:"depth"`
-	SpawnedBy      *Spawner    `json:"spawned_by"`
-	RequestedBy    *Spawner    `json:"requested_by,omitempty"`
-	SessionID      string      `json:"session_id,omitempty"`
-	Cwd            string      `json:"cwd"`
-	Sandbox        string      `json:"sandbox"`
-	Launcher       string      `json:"launcher"`
-	Status         string      `json:"status"`
-	CreatedAt      time.Time   `json:"created_at"`
-	UpdatedAt      time.Time   `json:"updated_at"`
-	WorkerPID      int         `json:"worker_pid,omitempty"`
-	WorkerStart    string      `json:"worker_start,omitempty"`
-	CodexPID       int         `json:"codex_pid,omitempty"`
-	CodexStart     string      `json:"codex_start,omitempty"`
-	ExitCode       *int        `json:"exit_code,omitempty"`
-	Error          string      `json:"error,omitempty"`
-	EventsPath     string      `json:"events_path"`
-	StderrPath     string      `json:"stderr_path"`
-	ResultPath     string      `json:"result_path"`
-	ContextFiles   []string    `json:"context_files,omitempty"`
-	Usage          *TokenUsage `json:"usage,omitempty"`
-	Violations     []string    `json:"violations,omitempty"`
-	Halt           *Halt       `json:"halt,omitempty"`
-	AcknowledgedAt *time.Time  `json:"acknowledged_at,omitempty"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Provider         string            `json:"provider,omitempty"`
+	Agent            string            `json:"agent"`
+	Role             string            `json:"role"`
+	Profile          string            `json:"profile,omitempty"`
+	ProfileSelection *ProfileSelection `json:"profile_selection,omitempty"`
+	Model            string            `json:"model,omitempty"`
+	Effort           string            `json:"effort,omitempty"`
+	TimeLimit        string            `json:"time_limit,omitempty"`
+	Substitution     string            `json:"substitution,omitempty"`
+	FallbackFor      string            `json:"fallback_for,omitempty"`
+	Depth            int               `json:"depth"`
+	SpawnedBy        *Spawner          `json:"spawned_by"`
+	RequestedBy      *Spawner          `json:"requested_by,omitempty"`
+	SessionID        string            `json:"session_id,omitempty"`
+	Cwd              string            `json:"cwd"`
+	Sandbox          string            `json:"sandbox"`
+	Launcher         string            `json:"launcher"`
+	Status           string            `json:"status"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+	WorkerPID        int               `json:"worker_pid,omitempty"`
+	WorkerStart      string            `json:"worker_start,omitempty"`
+	CodexPID         int               `json:"codex_pid,omitempty"`
+	CodexStart       string            `json:"codex_start,omitempty"`
+	ExitCode         *int              `json:"exit_code,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	EventsPath       string            `json:"events_path"`
+	StderrPath       string            `json:"stderr_path"`
+	ResultPath       string            `json:"result_path"`
+	ContextFiles     []string          `json:"context_files,omitempty"`
+	Usage            *TokenUsage       `json:"usage,omitempty"`
+	Violations       []string          `json:"violations,omitempty"`
+	Halt             *Halt             `json:"halt,omitempty"`
+	AcknowledgedAt   *time.Time        `json:"acknowledged_at,omitempty"`
 }
 
 type Spawner struct {
@@ -297,32 +298,6 @@ func start(args []string) error {
 	if *cwd == "" {
 		return errors.New("--cwd is required")
 	}
-	if *profileName == "" {
-		*profileName = defaultProfile(*agent, *role)
-	}
-	profiles, err := loadProfiles()
-	if err != nil {
-		return err
-	}
-	profile, ok := profiles[*profileName]
-	if !ok {
-		return fmt.Errorf("unknown profile %q", *profileName)
-	}
-	if profile.Agent != *agent {
-		return errors.New("profile agent does not match --agent")
-	}
-	if *modelName != "" {
-		if *agent != "ollama" || strings.ContainsAny(*modelName, " \t\n") {
-			return errors.New("--model requires a valid Ollama model name")
-		}
-		profile.Model = *modelName
-	}
-	if *role == "epm" && *agent != "ollama" && *profileName != "claude-epm" && *profileName != "claude-deep" {
-		return errors.New("EPM needs an EPM-capable profile")
-	}
-	if *role == "coder" && (*profileName == "claude-epm" || *profileName == "ollama-epm") {
-		return errors.New("EPM profile is for EPM jobs")
-	}
 	if f.NArg() != 0 {
 		return errors.New("pass prompt on stdin or with --prompt-file")
 	}
@@ -348,6 +323,33 @@ func start(args []string) error {
 	}
 	if len(prompt) == 0 || len(prompt) > 1<<20 {
 		return errors.New("prompt must be 1 byte to 1 MiB")
+	}
+	profiles, err := loadProfiles()
+	if err != nil {
+		return err
+	}
+	selection := ProfileSelection{Source: "explicit", Reason: "--profile supplied"}
+	if *profileName == "" {
+		*profileName, selection = autoProfile(*agent, *role, prompt, abs, profiles)
+	}
+	profile, ok := profiles[*profileName]
+	if !ok {
+		return fmt.Errorf("unknown profile %q", *profileName)
+	}
+	if profile.Agent != *agent {
+		return errors.New("profile agent does not match --agent")
+	}
+	if *modelName != "" {
+		if *agent != "ollama" || strings.ContainsAny(*modelName, " \t\n") {
+			return errors.New("--model requires a valid Ollama model name")
+		}
+		profile.Model = *modelName
+	}
+	if *role == "epm" && *agent != "ollama" && *profileName != "claude-epm" && *profileName != "claude-deep" {
+		return errors.New("EPM needs an EPM-capable profile")
+	}
+	if *role == "coder" && (*profileName == "claude-epm" || *profileName == "ollama-epm") {
+		return errors.New("EPM profile is for EPM jobs")
 	}
 	if (*agent == "claude" || *agent == "ollama") && *role == "epm" && *write {
 		if err := validateDocOwns(string(prompt)); err != nil {
@@ -415,7 +417,7 @@ func start(args []string) error {
 	} else if parent := ancestorJob(os.Getppid()); parent != nil {
 		depth = parent.Depth + 1
 	}
-	j := Job{ID: id, Name: *name, Agent: *agent, Role: *role, Profile: profile.Name, Model: profile.Model, Effort: profile.Effort, TimeLimit: profile.TimeLimit.String(), Depth: depth, SpawnedBy: spawner, FallbackFor: *fallbackFor, Cwd: abs, Sandbox: sandbox, Launcher: launcher, Status: "queued", CreatedAt: time.Now().UTC(), EventsPath: filepath.Join(dir, "events.jsonl"), StderrPath: filepath.Join(dir, "stderr.log"), ResultPath: filepath.Join(dir, "result.txt"), ContextFiles: contextFiles}
+	j := Job{ID: id, Name: *name, Agent: *agent, Role: *role, Profile: profile.Name, ProfileSelection: &selection, Model: profile.Model, Effort: profile.Effort, TimeLimit: profile.TimeLimit.String(), Depth: depth, SpawnedBy: spawner, FallbackFor: *fallbackFor, Cwd: abs, Sandbox: sandbox, Launcher: launcher, Status: "queued", CreatedAt: time.Now().UTC(), EventsPath: filepath.Join(dir, "events.jsonl"), StderrPath: filepath.Join(dir, "stderr.log"), ResultPath: filepath.Join(dir, "result.txt"), ContextFiles: contextFiles}
 	if err := writeJob(j); err != nil {
 		return err
 	}

@@ -516,6 +516,9 @@ Pending user clarification. None of these is assumed answered.
   approves installing an entry?
 - Q4. What rubric chooses a Claude EPM versus a local EPM, and who decides when
   the call is close?
+  User approved complexity-based job profile selection on 2026-11-06. The
+  deterministic coder rubric is implemented in v0.27.0 and recorded in
+  `LAUNCHER-PROFILES.md`. Local EPM routing thresholds remain open.
   Direction 2026-10-28: "Based on complexity (how big the decision tree is).
   Maybe based on how many tokens are required to complete the task vs how fast
   that task can be made into a script." Accepted reading (user, 2026-10-28, "for now"): estimate the tokens a

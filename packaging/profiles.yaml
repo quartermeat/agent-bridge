@@ -19,6 +19,12 @@ profiles:
     model: gpt-6-sol
     effort: low
     time_limit: 20m
+    max_owned_paths: 2
+    max_avoid_paths: 2
+    max_detail_bytes: 2048
+    max_files: 8
+    max_lines: 1200
+    max_checks: 2
   claude-quick:
     agent: claude
     model: claude-haiku-5-5
@@ -39,6 +45,12 @@ profiles:
     model: gpt-6-sol
     effort: high
     time_limit: 120m
+    min_owned_paths: 5
+    min_detail_bytes: 8000
+    min_files: 40
+    min_lines: 10000
+    min_checks: 5
+    min_subsystems: 3
   claude-epm:
     agent: claude
     model: claude-sonnet-5-5

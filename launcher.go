@@ -705,10 +705,7 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 			return v, errors.New("unknown or mismatched verdict profile")
 		}
 		ceiling := r.Profile
-		if ceiling == "" {
-			ceiling = defaultProfile(v.Agent, v.Role)
-		}
-		if profileRank(v.Profile) < 0 || profileRank(ceiling) < 0 || profileRank(v.Profile) > profileRank(ceiling) {
+		if ceiling != "" && (profileRank(v.Profile) < 0 || profileRank(ceiling) < 0 || profileRank(v.Profile) > profileRank(ceiling)) {
 			return v, errors.New("verdict profile exceeds requested profile")
 		}
 		if !profileAllowed(v.Profile, fromJob, false) || fromJob && v.Profile == "claude-deep" {
@@ -745,6 +742,18 @@ func modelLaunchVerdict(ctx context.Context, r launchRecord) (modelVerdict, stri
 	body, _, _, _, err := ollamaCompletion(ctx, base, model, "Return only JSON with verdict, agent, role, profile, rationale. No markdown.", prompt)
 	if err != nil {
 		return modelVerdict{}, hash, err
+	}
+	// The model judges the request; an explicit requester profile is authoritative.
+	if r.Request.Profile != "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(body), &fields) == nil {
+			if field, marshalErr := json.Marshal(r.Request.Profile); marshalErr == nil {
+				fields["profile"] = field
+				if normalized, marshalErr := json.Marshal(fields); marshalErr == nil {
+					body = string(normalized)
+				}
+			}
+		}
 	}
 	v, err := parseModelVerdict(body, r.Request, requesterIsEPM(r.Requester))
 	v.LocalID = localID
@@ -787,7 +796,10 @@ func dispatchLaunch(r launchRecord, v modelVerdict) (string, error) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("git worktree add: %w: %s", err, bytes.TrimSpace(out))
 	}
-	args := []string{"start", "--cwd", dest, "--name", r.Request.Task, "--write", "--agent", v.Agent, "--role", v.Role, "--profile", v.Profile, "--prompt-file", r.Request.PromptFile}
+	args := []string{"start", "--cwd", dest, "--name", r.Request.Task, "--write", "--agent", v.Agent, "--role", v.Role, "--prompt-file", r.Request.PromptFile}
+	if r.Request.Profile != "" {
+		args = append(args, "--profile", r.Request.Profile)
+	}
 	for _, p := range r.Request.Context {
 		args = append(args, "--context", p)
 	}
@@ -893,6 +905,22 @@ func processLaunch(dir string, r launchRecord, forced bool) error {
 	case "approve":
 		if err := validAgentRoleFB(v.Agent, v.Role, r.Request.FallbackFor); err != nil {
 			return setResult(dir, launchResult{ID: r.ID, Status: "rejected", Rule: err.Error()})
+		}
+		if r.Request.Profile != "" {
+			v.Profile = r.Request.Profile
+		} else {
+			prompt, readErr := os.ReadFile(r.Request.PromptFile)
+			if readErr != nil {
+				return readErr
+			}
+			profiles, loadErr := loadProfiles()
+			if loadErr != nil {
+				return loadErr
+			}
+			v.Profile, _ = autoProfile(v.Agent, v.Role, prompt, r.Request.Repo, profiles)
+		}
+		if !profileAllowed(v.Profile, requesterIsEPM(r.Requester), forced) {
+			return setResult(dir, launchResult{ID: r.ID, Status: "rejected", Rule: "profile exceeds requester ceiling"})
 		}
 		if !forced && v.Role == "coder" && v.Substitution == "" && r.Request.FallbackFor == "" {
 			replacement := substituteProfile(v.Profile, s)
