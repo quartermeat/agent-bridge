@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +23,182 @@ func harnessTestCall(s *harnessSession, ctx context.Context, name string, args m
 	c := harnessCall{}
 	c.Function.Name, c.Function.Arguments = name, b
 	return s.executeTool(ctx, c)
+}
+
+func testSpawnCall(s *harnessSession, args map[string]any) string {
+	b, _ := json.Marshal(args)
+	c := harnessCall{}
+	c.Function.Name, c.Function.Arguments = "spawn_agent", b
+	return s.executeTool(context.Background(), c)
+}
+
+func TestHarnessSpawnStructuredRequest(t *testing.T) {
+	state, spool, home := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := filepath.Join(home, "work", "snake")
+	if err := os.MkdirAll(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", cwd).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	s := harnessSession{Cwd: cwd, Role: "epm", JobID: "parent-job", SpoolDir: spool, SpawnStatusTimeout: time.Millisecond}
+	detail := filepath.Join(cwd, "detail.md")
+	if err := os.WriteFile(detail, []byte("Role: coding worker\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	base := map[string]any{"role": "coder", "agent": "codex", "repo": cwd, "task": "build-snake", "reason": "Build Snake"}
+	t.Run("inline and relative paths", func(t *testing.T) {
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		args["repo"] = "."
+		args["goal"] = "Build Snake"
+		args["owns"] = []string{"main.go"}
+		args["avoid"] = []string{"profiles.go"}
+		args["checks"] = []string{"go test ./..."}
+		args["complexity"] = "std"
+		args["detail"] = "detail.md"
+		got := testSpawnCall(&s, args)
+		if !strings.Contains(got, "still queued") || strings.Contains(got, "approve ") {
+			t.Fatal(got)
+		}
+		id := strings.Fields(got)[1]
+		rec, err := readRecord(spool, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Request.Repo != cwd || rec.Request.PromptFile != filepath.Join(state, "spawn-requests", id, "task.yaml") {
+			t.Fatal(rec.Request)
+		}
+		prompt, err := os.ReadFile(rec.Request.PromptFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generated := filepath.Join(state, "spawn-requests", id, "detail.md")
+		b, err := os.ReadFile(generated)
+		if err != nil || !strings.Contains(string(b), "Role: coding worker") || !strings.Contains(string(b), "report: v2") || !strings.Contains(string(b), "go test ./...") {
+			t.Fatal(err, string(b))
+		}
+		if !strings.Contains(string(prompt), generated) || !strings.Contains(string(prompt), "go test ./...") {
+			t.Fatal(string(prompt))
+		}
+	})
+	t.Run("invented detail path is ignored", func(t *testing.T) {
+		args := map[string]any{"role": "coder", "agent": "codex", "repo": cwd, "task": "missing-detail", "reason": "Test", "goal": "Build Snake", "owns": []string{"main.go"}, "checks": []string{"go test ./..."}, "detail": "/tmp/no-such-carl-detail.md"}
+		got := testSpawnCall(&s, args)
+		if !strings.Contains(got, "still queued") {
+			t.Fatal(got)
+		}
+		id := strings.Fields(got)[1]
+		b, err := os.ReadFile(filepath.Join(state, "spawn-requests", id, "detail.md"))
+		if err != nil || !strings.Contains(string(b), "Goal: Build Snake") {
+			t.Fatal(err, string(b))
+		}
+	})
+	t.Run("repo outside work rejected before queue", func(t *testing.T) {
+		args := map[string]any{"role": "coder", "agent": "codex", "repo": t.TempDir(), "task": "bad-repo", "reason": "Test", "goal": "Build Snake", "owns": []string{"main.go"}, "checks": []string{"go test ./..."}}
+		if got := testSpawnCall(&s, args); !strings.Contains(got, "repo must be under ~/work") {
+			t.Fatal(got)
+		}
+	})
+	t.Run("task file", func(t *testing.T) {
+		prompt := "task: v1\ngoal: Build Snake\nowns: [main.go]\navoid: []\nchecks: [go test ./...]\ncomplexity: std\ndetail: detail.md\n"
+		if err := os.WriteFile(filepath.Join(cwd, "task.yaml"), []byte(prompt), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		args["task_file"] = "task.yaml"
+		got := testSpawnCall(&s, args)
+		if !strings.Contains(got, "still queued") {
+			t.Fatal(got)
+		}
+		id := strings.Fields(got)[1]
+		rec, err := readRecord(spool, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copied, err := os.ReadFile(rec.Request.PromptFile)
+		if err != nil || !strings.Contains(string(copied), filepath.Join(state, "spawn-requests", id, "detail.md")) {
+			t.Fatal(err, string(copied))
+		}
+	})
+	t.Run("task file needs existing nonempty detail", func(t *testing.T) {
+		args := map[string]any{"role": "coder", "agent": "codex", "repo": cwd, "task": "bad-detail", "reason": "Test", "task_file": "bad-task.yaml"}
+		prompt := "task: v1\ngoal: Build Snake\nowns: [main.go]\nchecks: [go test ./...]\ndetail: missing.md\n"
+		if err := os.WriteFile(filepath.Join(cwd, "bad-task.yaml"), []byte(prompt), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := testSpawnCall(&s, args); !strings.Contains(got, "detail does not exist") {
+			t.Fatal(got)
+		}
+		if err := os.WriteFile(filepath.Join(cwd, "missing.md"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := testSpawnCall(&s, args); !strings.Contains(got, "detail file is empty") {
+			t.Fatal(got)
+		}
+	})
+	t.Run("field errors", func(t *testing.T) {
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		for _, field := range []string{"goal", "owns", "checks"} {
+			got := testSpawnCall(&s, args)
+			if !strings.Contains(got, field) || !strings.Contains(got, "example:") {
+				t.Fatal(field, got)
+			}
+			switch field {
+			case "goal":
+				args[field] = "Build Snake"
+			case "owns", "checks":
+				args[field] = []string{"x"}
+			}
+		}
+	})
+	t.Run("no repo", func(t *testing.T) {
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		delete(args, "repo")
+		args["task_file"] = "task.yaml"
+		if got := testSpawnCall(&s, args); !strings.Contains(got, "required in job mode") || !strings.Contains(got, "~/work/build-snake") {
+			t.Fatal(got)
+		}
+		s.JobID = ""
+		s.Interactive = true
+		if got := testSpawnCall(&s, args); !strings.Contains(got, "Ask the user") || !strings.Contains(got, "~/work/build-snake") {
+			t.Fatal(got)
+		}
+	})
+}
+
+func TestSpawnStatusReportsLauncherResult(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct{ status, rule, rationale, job, want string }{
+		{"rejected", "repo must be under ~/work", "", "", "rejected: repo must be under ~/work"},
+		{"pending", "", "review", "", "pending approval; run agent-bridge approve test"},
+		{"approved", "", "", "job-123", "approved; job ID job-123"},
+		{"failed", "", "start failed", "", "failed: start failed"},
+	} {
+		if err := setResult(dir, launchResult{ID: "test", Status: tc.status, Rule: tc.rule, Rationale: tc.rationale, JobID: tc.job}); err != nil {
+			t.Fatal(err)
+		}
+		got := spawnStatus(dir, "test", time.Millisecond)
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("%s: %s", tc.status, got)
+		}
+		if tc.status != "pending" && strings.Contains(got, "agent-bridge approve ") {
+			t.Fatal(got)
+		}
+	}
 }
 
 func TestHarnessBoundedFileTools(t *testing.T) {
