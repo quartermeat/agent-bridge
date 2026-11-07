@@ -47,6 +47,17 @@ func renderWatchFrame(s Snapshot, origin string, previous map[string]TokenUsage)
 			marker = " ↺"
 		}
 		fmt.Fprintf(&b, "%-7s %-20s %-20s %s%s\n", a.Provider, a.ActivityState, a.Model, a.Cwd, marker)
+		if a.Provider == "local" && a.Name == "carl" {
+			age := s.SampledAt.Sub(a.SampledAt).Round(time.Second)
+			if age < 0 {
+				age = 0
+			}
+			fmt.Fprintf(&b, "  Carl %s  age %s  turns %d  tools %d", a.ActivityState, age, a.Turns, a.Tools)
+			if a.Tool != "" {
+				fmt.Fprintf(&b, "  tool %s", a.Tool)
+			}
+			fmt.Fprintln(&b)
+		}
 		if !a.UsageKnown {
 			fmt.Fprint(&b, "  usage pending")
 		} else {

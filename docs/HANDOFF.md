@@ -39,3 +39,7 @@ Launcher 2026-10-26 (v0.19.0): spool launcher, Claude jobs, roles, profiles and 
 - Watch shows `fallback for <id> (<name>)`, a `↺` marker, and stale provider limits.
 - The repo has no Makefile; the gate is `gofmt -l . && go vet ./... && go test ./...`.
 - Next: docs/AUTOMATION.md (scripts/timers replacing manual rituals; Q1 auto-prune and Q2 hooks approved).
+
+## v0.28.2 Carl live monitor (2026-11-07)
+
+Interactive Carl now writes private atomic status records on a two-second heartbeat. Snapshot/latest and watch expose phase, model, cwd, usage, tool name, turn/tool counts, and age; conversation and tool payload text stay out of monitor records. Ready, thinking, tool, confirmation, error, cancellation, and exit are tracked. Exited records are omitted and crashed sessions age out after five seconds. Existing idle completion filtering and Ollama/bridge sections remain.

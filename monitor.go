@@ -58,6 +58,9 @@ type AgentUsage struct {
 	SpawnedBy     *Spawner     `json:"spawned_by"`
 	UsageKnown    bool         `json:"usage_known"`
 	Usage         TokenUsage   `json:"usage"`
+	Tool          string       `json:"tool,omitempty"`
+	Turns         int          `json:"turns,omitempty"`
+	Tools         int          `json:"tools,omitempty"`
 }
 
 type AgentTarget struct {
@@ -85,6 +88,10 @@ type activityFile struct {
 	SessionID    string       `json:"session_id,omitempty"`
 	UsageKnown   bool         `json:"usage_known,omitempty"`
 	Usage        TokenUsage   `json:"usage,omitempty"`
+	Cwd          string       `json:"cwd,omitempty"`
+	Tool         string       `json:"tool,omitempty"`
+	Turns        int          `json:"turns,omitempty"`
+	Tools        int          `json:"tools,omitempty"`
 }
 
 func monitorHome() (string, error) {
@@ -153,7 +160,7 @@ func collectSnapshot() (Snapshot, error) {
 			default:
 				continue
 			}
-			s.Agents = append(s.Agents, AgentUsage{ID: a.ID, Provider: provider, Name: a.Name, Phase: a.Phase, Detail: a.Detail, ReportOrigin: a.ReportOrigin, Target: a.Target, HostPID: hostPID, SampledAt: a.SampledAt, Model: a.Model, SessionID: a.SessionID, UsageKnown: a.UsageKnown, Usage: a.Usage})
+			s.Agents = append(s.Agents, AgentUsage{ID: a.ID, Provider: provider, Name: a.Name, Phase: a.Phase, Detail: a.Detail, ReportOrigin: a.ReportOrigin, Target: a.Target, HostPID: hostPID, SampledAt: a.SampledAt, Cwd: a.Cwd, Model: a.Model, SessionID: a.SessionID, UsageKnown: a.UsageKnown, Usage: a.Usage, Tool: a.Tool, Turns: a.Turns, Tools: a.Tools})
 		}
 	}
 	for i := range s.Agents {
@@ -293,6 +300,15 @@ func classifyAgent(a *AgentUsage, jobs []Job) {
 		}
 	}
 	switch {
+	case a.Provider == "local" && a.Name == "carl":
+		a.ActivityState = a.Phase
+		if a.Phase == "tool" {
+			a.ActivityState = "tool_use"
+		}
+		if a.Phase == "confirmation" {
+			a.ActivityState = "awaiting_confirmation"
+		}
+		a.StateDetail = "Carl session"
 	case a.Halt != nil:
 		a.ActivityState, a.StateDetail = "halted_usage", haltLabel(a.Halt)
 	case a.Phase == "error":
@@ -320,6 +336,12 @@ func classifyAgent(a *AgentUsage, jobs []Job) {
 func activityCurrent(path string, a activityFile, now time.Time) (int, bool) {
 	age := now.Sub(a.SampledAt)
 	if strings.HasPrefix(a.ID, "local-") {
+		if a.Name == "carl" {
+			if a.Phase == "exit" {
+				return 0, false
+			}
+			return 0, age >= 0 && age <= 5*time.Second
+		}
 		if a.Phase == "idle" {
 			return 0, age <= time.Hour
 		}

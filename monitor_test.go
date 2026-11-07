@@ -227,6 +227,96 @@ func TestOldWaitingReportIsNotCurrent(t *testing.T) {
 	}
 }
 
+func TestCarlActivityLifecycleAndPrivacy(t *testing.T) {
+	dir := t.TempDir()
+	s := harnessSession{Model: "model-a", Cwd: dir, ActivityPath: filepath.Join(dir, "carl.json")}
+	s.Activity = activityFile{ID: "local-harness-1", Name: "carl", SessionID: "local-harness-1"}
+	s.publishActivity("ready", "", false, false)
+	s.publishActivity("thinking", "", true, false)
+	s.publishActivity("tool", "read_file", false, true)
+	s.heartbeatActivity()
+	s.Model = "model-b"
+	s.publishActivity("ready", "", false, false)
+	s.publishActivity("confirmation", "run_command", false, false)
+	b, err := os.ReadFile(s.ActivityPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"prompt", "response", "arguments", "result", `"command":`} {
+		if strings.Contains(string(b), secret) {
+			t.Fatalf("monitor record includes %q: %s", secret, b)
+		}
+	}
+	var a activityFile
+	if err := json.Unmarshal(b, &a); err != nil || a.Phase != "confirmation" || a.Tool != "run_command" || a.Model != "model-b" || a.Turns != 1 || a.Tools != 1 || a.Cwd != dir || a.UsageKnown {
+		t.Fatalf("activity: %+v, %v", a, err)
+	}
+	if info, err := os.Stat(s.ActivityPath); err != nil {
+		t.Fatal(err)
+	} else if info.Mode().Perm() != 0600 {
+		t.Fatalf("activity permissions: %v", info.Mode())
+	}
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		phase string
+		age   time.Duration
+		want  bool
+	}{{"ready", 2 * time.Second, true}, {"thinking", 4 * time.Second, true}, {"confirmation", 4 * time.Second, true}, {"tool", 6 * time.Second, false}, {"exit", 0, false}} {
+		a.Phase, a.SampledAt = tc.phase, now.Add(-tc.age)
+		_, got := activityCurrent(s.ActivityPath, a, now)
+		if got != tc.want {
+			t.Fatalf("%s at %s: got %v", tc.phase, tc.age, got)
+		}
+	}
+}
+
+func TestCarlSessionsRemainDistinctInSnapshot(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_HOME", home)
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", filepath.Join(home, "bridge"))
+	t.Setenv("AGENT_BRIDGE_ACTIVITY_DIR", filepath.Join(home, "activity"))
+	for i, model := range []string{"model-a", "model-b"} {
+		path, a, err := localActivityPath("harness", model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Name, a.Phase, a.Detail, a.SessionID = "carl", "ready", "", a.ID
+		a.Model, a.Turns = model, i+1
+		if err := writeJSONPrivate(path, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := collectSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, a := range s.Agents {
+		if a.Name == "carl" {
+			ids[a.ID] = true
+			if a.ActivityState != "ready" || a.Turns == 0 {
+				t.Fatalf("Carl snapshot: %+v", a)
+			}
+		}
+	}
+	if len(ids) != 2 {
+		t.Fatalf("want two Carl sessions, got %d", len(ids))
+	}
+}
+
+func TestCarlWatchStatusAndCounts(t *testing.T) {
+	now := time.Now().UTC()
+	a := AgentUsage{ID: "local-harness-1", Provider: "local", Name: "carl", Phase: "tool", Model: "model-a", SampledAt: now.Add(-2 * time.Second), Turns: 3, Tools: 7, Tool: "read_file"}
+	classifyAgent(&a, nil)
+	s := Snapshot{SampledAt: now, Agents: []AgentUsage{a}}
+	frame := strings.Join(renderWatchFrame(s, "direct", map[string]TokenUsage{}), "\n")
+	for _, want := range []string{"Carl tool_use", "age 2s", "turns 3", "tools 7", "tool read_file"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("missing %q in frame: %s", want, frame)
+		}
+	}
+}
+
 func TestClaudeUsageErrorClearsAfterSuccessfulResponse(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "claude.jsonl")
 	errorRow := `{"type":"system","subtype":"api_error","timestamp":"2026-10-10T20:00:00Z","error":{"code":"usage_limit_exceeded","message":"usage limit reached"}}` + "\n"

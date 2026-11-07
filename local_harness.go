@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -61,6 +62,7 @@ type harnessSession struct {
 	Messages                []harnessMessage
 	ActivityPath            string
 	Activity                activityFile
+	ActivityMu              sync.Mutex
 	Yes                     bool
 	LastToolSource          string
 	ContextLimit            int
@@ -219,6 +221,60 @@ func (s *harnessSession) status(line string) {
 	if s.Interactive && s.Output != nil {
 		fmt.Fprintln(s.Output, line)
 	}
+}
+
+// publishActivity writes only fixed status fields. It never copies prompt,
+// response, tool arguments, or tool results into the monitor record.
+func (s *harnessSession) publishActivity(phase, tool string, turn, toolCall bool) {
+	if s.ActivityPath == "" {
+		return
+	}
+	s.ActivityMu.Lock()
+	defer s.ActivityMu.Unlock()
+	if phase != "" {
+		s.Activity.Phase = phase
+		s.Activity.Tool = tool
+	}
+	if turn {
+		s.Activity.Turns++
+	}
+	if toolCall {
+		s.Activity.Tools++
+	}
+	s.Activity.Model = s.Model
+	s.Activity.Cwd = s.Cwd
+	s.Activity.Usage = s.Usage
+	s.Activity.SampledAt = time.Now().UTC()
+	_ = writeJSONPrivate(s.ActivityPath, s.Activity)
+}
+
+func (s *harnessSession) heartbeatActivity() {
+	if s.ActivityPath == "" {
+		return
+	}
+	s.ActivityMu.Lock()
+	defer s.ActivityMu.Unlock()
+	s.Activity.SampledAt = time.Now().UTC()
+	_ = writeJSONPrivate(s.ActivityPath, s.Activity)
+}
+
+func (s *harnessSession) confirmActivity(action string) bool {
+	s.ActivityMu.Lock()
+	tool := s.Activity.Tool
+	s.ActivityMu.Unlock()
+	s.publishActivity("confirmation", tool, false, false)
+	defer s.publishActivity("tool", tool, false, false)
+	return s.Confirm != nil && s.Confirm(action)
+}
+
+func monitoredToolName(name string) string {
+	for _, spec := range harnessTools() {
+		fn := spec["function"].(map[string]any)
+		if fn["name"] == name {
+			return name
+		}
+	}
+	return "unknown"
 }
 
 func harnessToolTarget(c harnessCall) string {
@@ -1012,7 +1068,7 @@ func (s *harnessSession) executeTool(ctx context.Context, c harnessCall) string 
 			}
 			content = strings.Replace(string(b), old, a["new"], 1)
 		}
-		if s.Interactive && !s.Yes && (s.Confirm == nil || !s.Confirm(fmt.Sprintf("%s %s (%d bytes)\n%s", c.Function.Name, p, len(content), content))) {
+		if s.Interactive && !s.Yes && !s.confirmActivity(fmt.Sprintf("%s %s (%d bytes)\n%s", c.Function.Name, p, len(content), content)) {
 			return "error: user denied"
 		}
 		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
@@ -1027,7 +1083,7 @@ func (s *harnessSession) executeTool(ctx context.Context, c harnessCall) string 
 		if strings.TrimSpace(command) == "" {
 			return "error: empty command"
 		}
-		if s.Interactive && !s.Yes && (s.Confirm == nil || !s.Confirm("run_command in "+s.Cwd+":\n"+command)) {
+		if s.Interactive && !s.Yes && !s.confirmActivity("run_command in "+s.Cwd+":\n"+command) {
 			return "error: user denied"
 		}
 		commandCtx, cancel := context.WithTimeout(ctx, harnessToolLimit)
@@ -1178,6 +1234,7 @@ func harnessCallKey(call harnessCall) string {
 }
 
 func (s *harnessSession) turn(ctx context.Context, prompt, base string) (string, error) {
+	s.publishActivity("thinking", "", true, false)
 	limit := s.modelContext(ctx, base)
 	if len(s.Messages) == 0 {
 		contextNote := fmt.Sprintf("\nCurrent role: %s. Working directory: %s. Date: %s.", s.Role, s.Cwd, time.Now().Format("2006-01-02"))
@@ -1199,6 +1256,7 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (string,
 			forceAnswer = true
 		}
 		s.status("Carl: thinking…")
+		s.publishActivity("thinking", "", false, false)
 		if err := waitForModelLease(ctx); err != nil {
 			return "", err
 		}
@@ -1281,11 +1339,10 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (string,
 		s.Usage.Input += in
 		s.Usage.Output += out
 		s.PromptTokens = in
-		if s.ActivityPath != "" {
-			s.Activity.Usage, s.Activity.UsageKnown = s.Usage, true
-			s.Activity.SampledAt = time.Now().UTC()
-			_ = writeJSONPrivate(s.ActivityPath, s.Activity)
-		}
+		s.ActivityMu.Lock()
+		s.Activity.UsageKnown = true
+		s.ActivityMu.Unlock()
+		s.publishActivity("thinking", "", false, false)
 		if s.Events != nil {
 			_ = json.NewEncoder(s.Events).Encode(map[string]any{"type": "turn.completed", "usage": map[string]int64{"input_tokens": s.Usage.Input, "output_tokens": s.Usage.Output}})
 		}
@@ -1321,6 +1378,7 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (string,
 		}
 		for _, call := range message.ToolCalls {
 			s.status("Carl: " + call.Function.Name + " " + harnessToolTarget(call))
+			s.publishActivity("tool", monitoredToolName(call.Function.Name), false, true)
 			key := harnessCallKey(call)
 			seen[key]++
 			result := ""
@@ -1343,6 +1401,7 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (string,
 				forceAnswer = true
 			}
 		}
+		s.publishActivity("thinking", "", false, false)
 		if forceAnswer {
 			s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Repeated tool calls detected. Answer the user now from available information. Do not call tools."})
 		}
@@ -1428,13 +1487,31 @@ func localHarnessCommandNamed(name string, args []string) error {
 		return strings.EqualFold(response, "y") || strings.EqualFold(response, "yes")
 	}}
 	if path, activity, err := localActivityPath("harness", *model); err == nil {
+		activity.Name = "carl"
 		activity.SessionID = activity.ID
+		activity.Phase = "ready"
+		activity.Detail = ""
 		s.ActivityPath, s.Activity = path, activity
-		_ = writeJSONPrivate(path, activity)
+		s.publishActivity("ready", "", false, false)
+		stopHeartbeat := make(chan struct{})
+		doneHeartbeat := make(chan struct{})
+		go func() {
+			defer close(doneHeartbeat)
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					s.heartbeatActivity()
+				case <-stopHeartbeat:
+					return
+				}
+			}
+		}()
 		defer func() {
-			s.Activity.Phase = "idle"
-			s.Activity.SampledAt = time.Now().UTC()
-			_ = writeJSONPrivate(path, s.Activity)
+			close(stopHeartbeat)
+			<-doneHeartbeat
+			s.publishActivity("exit", "", false, false)
 		}()
 	}
 	if *file != "" {
@@ -1443,6 +1520,9 @@ func localHarnessCommandNamed(name string, args []string) error {
 			return err
 		}
 		_, err = s.turn(ctx, string(b), base)
+		if err != nil {
+			s.publishActivity("error", "", false, false)
+		}
 		return err
 	}
 	signals := make(chan os.Signal, 2)
@@ -1466,6 +1546,9 @@ func localHarnessCommandNamed(name string, args []string) error {
 		case <-signals:
 			return nil
 		case err := <-scanErrors:
+			if err != nil {
+				s.publishActivity("error", "", false, false)
+			}
 			return err
 		case line = <-lines:
 		}
@@ -1479,6 +1562,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 		case "/models":
 			models, loaded, err = harnessModels(ctx, base)
 			if err != nil {
+				s.publishActivity("error", "", false, false)
 				return err
 			}
 			for _, m := range models {
@@ -1494,6 +1578,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 			s.Model = strings.TrimSpace(strings.TrimPrefix(line, "/model "))
 			s.Messages = nil
 			s.ContextLimit = 0
+			s.publishActivity("ready", "", false, false)
 			continue
 		}
 		if line == "" {
@@ -1505,11 +1590,15 @@ func localHarnessCommandNamed(name string, args []string) error {
 		select {
 		case err := <-result:
 			if err != nil {
+				s.publishActivity("error", "", false, false)
 				fmt.Fprintln(os.Stderr, err)
+			} else {
+				s.publishActivity("ready", "", false, false)
 			}
 		case <-signals:
 			cancel()
 			<-result
+			s.publishActivity("cancelled", "", false, false)
 			fmt.Fprintln(os.Stderr, "Carl: turn cancelled")
 		}
 		cancel()
