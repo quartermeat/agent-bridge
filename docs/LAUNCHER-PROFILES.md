@@ -118,4 +118,4 @@ Claude and Codex.
 
 ## Ollama profiles (v0.26.0)
 
-The built-in `ollama-quick`, `ollama-std`, and `ollama-epm` profiles use the local `qwen3-coder:30b` model with 20 minute, 60 minute, and 180 minute limits. An explicit `start --agent ollama --model M` selects another installed model within the chosen profile's time limit. Ollama EPM is the default local role; Ollama coder requires `--role coder`.
+The built-in `ollama-quick`, `ollama-std`, and `ollama-epm` profiles use the local `qwen3-coder:30b` model with 20 minute, 60 minute, and 180 minute limits. Their names stay stable while their agent identity is `carl`. `start --agent carl --model M` selects another installed model within the chosen profile's time limit. `--agent ollama` and `agent: ollama` requests are legacy aliases for new Carl jobs; custom profiles with `agent: ollama` remain compatible. Carl EPM is the default role; Carl coder requires `--role coder`. Historical Ollama jobs retain their recorded identity.

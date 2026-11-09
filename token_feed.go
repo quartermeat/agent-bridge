@@ -91,23 +91,27 @@ func loadTokenFeed() (tokenFeed, error) {
 
 func (f *tokenFeed) addSnapshot(s Snapshot) {
 	for _, a := range s.Agents {
-		if !a.UsageKnown || a.SessionID == "" || (a.Provider != "claude" && a.Provider != "codex" && a.Provider != "local") || strings.ContainsAny(a.SessionID, "\t\n\r") {
+		provider := a.Provider
+		if provider == "carl" {
+			provider = "local"
+		}
+		if !a.UsageKnown || a.SessionID == "" || (provider != "claude" && provider != "codex" && provider != "local") || strings.ContainsAny(a.SessionID, "\t\n\r") {
 			continue
 		}
 		current := a.Usage.Input + a.Usage.Output
 		if current < 0 {
 			continue
 		}
-		key := a.Provider + "\t" + a.SessionID
+		key := provider + "\t" + a.SessionID
 		prior := f.Sessions[key]
 		if current <= prior {
 			continue
 		}
 		delta := current - prior
 		f.Sessions[key] = current
-		if a.Provider == "claude" {
+		if provider == "claude" {
 			f.Claude += delta
-		} else if a.Provider == "codex" {
+		} else if provider == "codex" {
 			f.Codex += delta
 		} else {
 			f.Local += delta

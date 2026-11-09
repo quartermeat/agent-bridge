@@ -157,6 +157,9 @@ func collectSnapshot() (Snapshot, error) {
 				provider = "codex"
 			case strings.HasPrefix(a.ID, "local-"):
 				provider = "local"
+				if a.Name == "carl" && strings.HasPrefix(a.ID, "local-harness-") {
+					provider = "carl"
+				}
 			default:
 				continue
 			}
@@ -165,7 +168,7 @@ func collectSnapshot() (Snapshot, error) {
 	}
 	for i := range s.Agents {
 		a := &s.Agents[i]
-		if a.Provider == "local" {
+		if a.Provider == "local" || a.Provider == "carl" {
 			continue
 		}
 		path := findSessionFile(home, a.Provider, a.ID, now)
@@ -216,8 +219,12 @@ func collectSnapshot() (Snapshot, error) {
 	sort.Slice(s.Agents, func(i, j int) bool { return s.Agents[i].ID < s.Agents[j].ID })
 	sort.Slice(s.Jobs, func(i, j int) bool { return s.Jobs[i].CreatedAt.After(s.Jobs[j].CreatedAt) })
 	for _, j := range s.Jobs {
-		if j.Agent == "ollama" && j.Usage != nil {
-			s.Agents = append(s.Agents, AgentUsage{ID: "local-job-" + j.ID, Provider: "local", Name: j.Name, Phase: j.Status, Model: j.Model, SessionID: j.ID, SampledAt: now, UsageKnown: true, Usage: *j.Usage, SpawnedBy: j.SpawnedBy})
+		if (j.Agent == "carl" || j.Agent == "ollama") && j.Usage != nil {
+			provider := "local"
+			if j.Agent == "carl" {
+				provider = "carl"
+			}
+			s.Agents = append(s.Agents, AgentUsage{ID: "local-job-" + j.ID, Provider: provider, Name: j.Name, Phase: j.Status, Model: j.Model, SessionID: j.ID, SampledAt: now, UsageKnown: true, Usage: *j.Usage, SpawnedBy: j.SpawnedBy})
 		}
 	}
 	for i := range s.Agents {
@@ -233,7 +240,7 @@ func collectSnapshot() (Snapshot, error) {
 	for _, model := range s.LocalModels {
 		found := false
 		for _, a := range s.Agents {
-			if a.Provider == "local" && a.Model == model.Name && a.ActivityState == "active" {
+			if (a.Provider == "local" || a.Provider == "carl") && a.Model == model.Name && a.ActivityState == "active" {
 				found = true
 				break
 			}
@@ -300,7 +307,7 @@ func classifyAgent(a *AgentUsage, jobs []Job) {
 		}
 	}
 	switch {
-	case a.Provider == "local" && a.Name == "carl":
+	case a.Provider == "carl" && a.Name == "carl":
 		a.ActivityState = a.Phase
 		if a.Phase == "tool" {
 			a.ActivityState = "tool_use"

@@ -159,7 +159,7 @@ func checkFallback(id string, s Snapshot) error {
 }
 
 func validAgentRoleFB(agent, role, fallback string) error {
-	if agent != "codex" && agent != "claude" && agent != "ollama" {
+	if agent != "codex" && agent != "claude" && agent != "carl" && agent != "ollama" {
 		return fmt.Errorf("invalid agent %q", agent)
 	}
 	if role != "coder" && role != "epm" {
@@ -333,12 +333,13 @@ func parseLaunchYAML(data []byte) (launchRequest, error) {
 			return r, fmt.Errorf("unknown key %q", key)
 		}
 	}
-	if r.Launch != "v1" || (r.Role != "coder" && r.Role != "epm") || (r.Agent != "codex" && r.Agent != "claude" && r.Agent != "ollama" && r.Agent != "auto") || r.Repo == "" || r.Task == "" || r.PromptFile == "" || r.Reason == "" {
+	if r.Launch != "v1" || (r.Role != "coder" && r.Role != "epm") || (r.Agent != "codex" && r.Agent != "claude" && r.Agent != "carl" && r.Agent != "ollama" && r.Agent != "auto") || r.Repo == "" || r.Task == "" || r.PromptFile == "" || r.Reason == "" {
 		return r, errors.New("missing or invalid launch fields")
 	}
 	if r.FallbackFor != "" && (r.Role != "coder" || r.Agent == "codex") {
 		return r, errors.New("fallback_for is only for a Claude coder request")
 	}
+	r.Agent = canonicalAgent(r.Agent)
 	if r.Agent != "auto" {
 		if err := validAgentRoleFB(r.Agent, r.Role, r.FallbackFor); err != nil {
 			return r, err
@@ -551,14 +552,14 @@ func requesterDepth(w requester, s Snapshot) (int, error) {
 		if j.Status != "running" || !alive(j.WorkerPID, j.WorkerStart) {
 			return 0, errors.New("requester job not running")
 		}
-		if (j.Agent != "claude" && j.Agent != "ollama") || j.Role != "epm" {
+		if (j.Agent != "claude" && j.Agent != "carl" && j.Agent != "ollama") || j.Role != "epm" {
 			return 0, errors.New("coder or Codex job cannot request")
 		}
 		return j.Depth, nil
 	}
 	for _, a := range s.Agents {
 		if a.ID == w.AgentID {
-			if strings.HasPrefix(w.AgentID, "local-harness-") && a.Provider != "local" {
+			if strings.HasPrefix(w.AgentID, "local-harness-") && a.Provider != "carl" {
 				return 0, errors.New("requester is not a local EPM")
 			}
 			return 0, nil
@@ -623,7 +624,7 @@ func checkLaunchRules(r launchRecord, s Snapshot) error {
 		if !ok {
 			return errors.New("unknown requested profile")
 		}
-		if r.Request.Agent != "auto" && p.Agent != r.Request.Agent {
+		if r.Request.Agent != "auto" && canonicalAgent(p.Agent) != canonicalAgent(r.Request.Agent) {
 			return errors.New("requested profile agent mismatch")
 		}
 		if err := validAgentRoleFB(p.Agent, r.Request.Role, r.Request.FallbackFor); err != nil {
@@ -665,6 +666,7 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 	if d.Decode(&more) != io.EOF {
 		return v, errors.New("extra model output")
 	}
+	v.Agent = canonicalAgent(v.Agent)
 	if v.Verdict != "approve" && v.Verdict != "escalate" && v.Verdict != "reject" {
 		return v, errors.New("invalid verdict")
 	}
@@ -681,14 +683,14 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 		if r.FallbackFor != "" && v.Agent != "claude" {
 			return v, errors.New("model changed fallback agent")
 		}
-		if r.Agent != "auto" && v.Agent != r.Agent {
+		if r.Agent != "auto" && canonicalAgent(v.Agent) != canonicalAgent(r.Agent) {
 			return v, errors.New("model changed requested agent")
 		}
 		if v.Role != r.Role {
 			return v, errors.New("model changed requested role")
 		}
-		if !fromJob && (v.Agent != "claude" && v.Agent != "ollama" || v.Role != "epm") {
-			return v, errors.New("coordinator may launch only Claude EPM")
+		if !fromJob && (v.Agent != "claude" && v.Agent != "carl" && v.Agent != "ollama" || v.Role != "epm") {
+			return v, errors.New("coordinator may launch only an EPM")
 		}
 		if v.Profile == "" {
 			v.Profile = r.Profile
@@ -701,7 +703,7 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 			return v, err
 		}
 		p, ok := profiles[v.Profile]
-		if !ok || p.Agent != v.Agent {
+		if !ok || canonicalAgent(p.Agent) != canonicalAgent(v.Agent) {
 			return v, errors.New("unknown or mismatched verdict profile")
 		}
 		ceiling := r.Profile
@@ -712,7 +714,7 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 			return v, errors.New("verdict profile exceeds requester ceiling")
 		}
 		if v.Role == "epm" && v.Profile != "claude-epm" && v.Profile != "ollama-epm" {
-			return v, errors.New("EPM needs claude-epm profile")
+			return v, errors.New("EPM needs an EPM-capable profile")
 		}
 		if v.Role == "coder" && (v.Profile == "claude-epm" || v.Profile == "ollama-epm") {
 			return v, errors.New("claude-epm is for EPM jobs")
@@ -837,6 +839,7 @@ func dispatchLaunch(r launchRecord, v modelVerdict) (string, error) {
 	return id, nil
 }
 func processLaunch(dir string, r launchRecord, forced bool) error {
+	r.Request.Agent = canonicalAgent(r.Request.Agent)
 	if result, err := readResult(dir, r.ID); err == nil && result.Status != "queued" {
 		return nil
 	} else if err == nil && !forced && result.RetryAt != nil && limitsNow().Before(*result.RetryAt) {
@@ -879,6 +882,7 @@ func processLaunch(dir string, r launchRecord, forced bool) error {
 				v.Agent = "claude"
 			}
 		}
+		v.Agent = canonicalAgent(v.Agent)
 		if err := validAgentRoleFB(v.Agent, v.Role, r.Request.FallbackFor); err != nil {
 			return err
 		}
@@ -886,6 +890,7 @@ func processLaunch(dir string, r launchRecord, forced bool) error {
 			v.Profile = defaultProfile(v.Agent, v.Role)
 		}
 	}
+	v.Agent = canonicalAgent(v.Agent)
 	v.FallbackFor = r.Request.FallbackFor
 	switch v.Verdict {
 	case "reject":
@@ -926,7 +931,7 @@ func processLaunch(dir string, r launchRecord, forced bool) error {
 			replacement := substituteProfile(v.Profile, s)
 			profiles, _ := loadProfiles()
 			if p, ok := profiles[replacement]; replacement != "" && ok {
-				v.Substitution, v.Profile, v.Agent = v.Profile, replacement, p.Agent
+				v.Substitution, v.Profile, v.Agent = v.Profile, replacement, canonicalAgent(p.Agent)
 			}
 		}
 		if providerExhausted(v.Agent, s) {
@@ -1122,7 +1127,7 @@ func resolveApprovalCommand(action string, args []string) error {
 		if !ok {
 			return errors.New("unknown override profile")
 		}
-		if r.Request.Role == "epm" && p.Agent != "claude" && p.Agent != "ollama" {
+		if r.Request.Role == "epm" && p.Agent != "claude" && canonicalAgent(p.Agent) != "carl" {
 			return errors.New("EPM profile must use Claude or Ollama")
 		}
 		if r.Request.Role == "epm" && profileOverride != "claude-epm" && profileOverride != "claude-deep" && profileOverride != "ollama-epm" {
@@ -1131,7 +1136,7 @@ func resolveApprovalCommand(action string, args []string) error {
 		if err := validAgentRoleFB(p.Agent, r.Request.Role, r.Request.FallbackFor); err != nil {
 			return err
 		}
-		r.Request.Profile, r.Request.Agent = profileOverride, p.Agent
+		r.Request.Profile, r.Request.Agent = profileOverride, canonicalAgent(p.Agent)
 	}
 	p, err := pendingPath(r.ID)
 	if err != nil {

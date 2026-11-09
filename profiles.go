@@ -38,6 +38,14 @@ type Profile struct {
 
 var profileOrder = []string{"ollama-quick", "codex-quick", "claude-quick", "ollama-std", "codex-std", "claude-std", "ollama-epm", "codex-deep", "claude-epm", "claude-deep"}
 
+// Ollama remains the transport and a legacy spelling for Carl in profiles and requests.
+func canonicalAgent(agent string) string {
+	if agent == "ollama" {
+		return "carl"
+	}
+	return agent
+}
+
 func parseProfiles(data []byte) (map[string]Profile, error) {
 	profiles := map[string]Profile{}
 	name := ""
@@ -140,7 +148,7 @@ func parseProfiles(data []byte) (map[string]Profile, error) {
 		return nil, errors.New("no profiles")
 	}
 	for name, p := range profiles {
-		if p.Agent != "claude" && p.Agent != "codex" && p.Agent != "ollama" || p.Model == "" || strings.ContainsAny(p.Model, " \t\n") || p.TimeLimit <= 0 || p.Effort != "low" && p.Effort != "medium" && p.Effort != "high" {
+		if p.Agent != "claude" && p.Agent != "codex" && p.Agent != "carl" && p.Agent != "ollama" || p.Model == "" || strings.ContainsAny(p.Model, " \t\n") || p.TimeLimit <= 0 || p.Effort != "low" && p.Effort != "medium" && p.Effort != "high" {
 			return nil, fmt.Errorf("invalid profile %q", name)
 		}
 	}
@@ -181,7 +189,7 @@ func profileRank(name string) int {
 	return -1
 }
 func defaultProfile(agent, role string) string {
-	if agent == "ollama" {
+	if canonicalAgent(agent) == "carl" {
 		if role == "epm" {
 			return "ollama-epm"
 		}
@@ -478,7 +486,7 @@ func scoreTask(s taskSignals, quick, deep Profile) (string, ProfileSelection) {
 }
 
 func autoProfile(agent, role string, prompt []byte, cwd string, profiles map[string]Profile) (string, ProfileSelection) {
-	if role == "epm" || agent == "ollama" {
+	if role == "epm" || canonicalAgent(agent) == "carl" {
 		return defaultProfile(agent, role), ProfileSelection{Source: "default", Reason: "role default"}
 	}
 	s := measureTask(prompt, cwd)

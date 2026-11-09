@@ -1,5 +1,9 @@
 # Voice daemon handoff
 
+## v0.28.3 Carl identity (2026-11-09)
+
+Carl is a first-class agent identity for interactive snapshots and new bridge jobs. CLI, launcher, and structured spawn requests accept `carl`; `ollama` remains a legacy launch alias. Built-in profile names stay stable, historical Ollama jobs remain readable, and generic local completions and loaded models retain the local provider. The viewer shows Carl in normal, local, and compact views. The Ollama completion API remains separate.
+
 ## v0.25.2 (2026-11-06)
 
 The terminal viewer omits idle local agent rows and the synthetic loaded Ollama agent row. It still shows active local work, bridge jobs, and loaded models in VRAM. The empty-activity line now reflects visible agents. Snapshot and latest JSON are unchanged.

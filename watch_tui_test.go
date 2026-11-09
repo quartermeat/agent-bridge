@@ -44,7 +44,7 @@ func TestANSITruncation(t *testing.T) {
 	}
 }
 func TestWatchSelection(t *testing.T) {
-	lines := []string{"title", "*** ALERT ***", "claude  active               model  /tmp", "codex   ready                model  /tmp", "local   loaded               model  /tmp", "", "Bridge jobs:", "  j1                       running    work", "  j2                       completed  done", "", "Steinberger:", "  healthy", "", "VRAM:", "  GPU 0"}
+	lines := []string{"title", "*** ALERT ***", "claude  active               model  /tmp", "codex   ready                model  /tmp", "carl    tool_use             model  /tmp", "local   loaded               model  /tmp", "", "Bridge jobs:", "  j1                       running    work", "  j2                       completed  done", "", "Steinberger:", "  healthy", "", "VRAM:", "  GPU 0"}
 	active := strings.Join(selectWatchLines(lines, filterActive, false), "\n")
 	if !strings.Contains(active, "running") || strings.Contains(active, "completed") || strings.Contains(active, "ready") {
 		t.Fatalf("active: %s", active)
@@ -54,11 +54,11 @@ func TestWatchSelection(t *testing.T) {
 		t.Fatalf("jobs: %s", jobs)
 	}
 	local := strings.Join(selectWatchLines(lines, filterLocal, false), "\n")
-	if !strings.Contains(local, "local") || !strings.Contains(local, "GPU 0") || strings.Contains(local, "j1") {
+	if !strings.Contains(local, "local") || !strings.Contains(local, "carl") || !strings.Contains(local, "GPU 0") || strings.Contains(local, "j1") {
 		t.Fatalf("local: %s", local)
 	}
 	compact := strings.Join(selectWatchLines(lines, filterAll, true), "\n")
-	if strings.Contains(compact, "ready") || strings.Contains(compact, "completed") || strings.Contains(compact, "GPU 0") || !strings.Contains(compact, "j1") {
+	if strings.Contains(compact, "ready") || strings.Contains(compact, "completed") || strings.Contains(compact, "GPU 0") || !strings.Contains(compact, "carl") || !strings.Contains(compact, "j1") {
 		t.Fatalf("compact: %s", compact)
 	}
 }

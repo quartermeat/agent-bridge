@@ -98,6 +98,34 @@ func TestLaunchRules(t *testing.T) {
 	}
 }
 
+func TestCarlLaunchRequestAndLegacyAlias(t *testing.T) {
+	for _, agent := range []string{"carl", "ollama"} {
+		data := []byte("launch: v1\nrole: epm\nagent: " + agent + "\nrepo: /tmp/repo\ntask: carl-task\nprompt_file: /tmp/task.yaml\nreason: Test Carl\n")
+		r, err := parseLaunchYAML(data)
+		if err != nil || r.Agent != "carl" {
+			t.Fatalf("%s: %+v %v", agent, r, err)
+		}
+		v, err := parseModelVerdict(`{"verdict":"approve","agent":"ollama","role":"epm","profile":"ollama-epm","rationale":"approved"}`, r, true)
+		if err != nil || v.Agent != "carl" {
+			t.Fatalf("%s verdict: %+v %v", agent, v, err)
+		}
+	}
+}
+
+func TestCarlRequesterAndLocalDispatcherIdentity(t *testing.T) {
+	w := requester{AgentID: "local-harness-test"}
+	if depth, err := requesterDepth(w, Snapshot{Agents: []AgentUsage{{ID: w.AgentID, Provider: "carl"}}}); err != nil || depth != 0 {
+		t.Fatalf("Carl requester: depth %d, %v", depth, err)
+	}
+	if _, err := requesterDepth(w, Snapshot{Agents: []AgentUsage{{ID: w.AgentID, Provider: "local"}}}); err == nil {
+		t.Fatal("generic local completion accepted as Carl requester")
+	}
+	spawner := verdictSpawner(modelVerdict{LocalID: "local-dispatcher-test"})
+	if spawner == nil || spawner.Provider != "local" {
+		t.Fatalf("dispatcher identity: %+v", spawner)
+	}
+}
+
 func TestLauncherCapsQueue(t *testing.T) {
 	s := Snapshot{Jobs: []Job{{Launcher: "launcher", Agent: "claude", Profile: "claude-std", Status: "running"}, {Launcher: "launcher", Agent: "claude", Profile: "claude-quick", Status: "running"}}}
 	if launcherSlotAvailable(s, "claude-epm") {

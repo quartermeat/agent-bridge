@@ -14,8 +14,12 @@ import (
 
 func TestProfilesAndCeilings(t *testing.T) {
 	profiles, err := loadProfiles()
-	if err != nil || len(profiles) != 10 || profiles["claude-epm"].TimeLimit != 3*time.Hour || profiles["ollama-epm"].Agent != "ollama" {
+	if err != nil || len(profiles) != 10 || profiles["claude-epm"].TimeLimit != 3*time.Hour || profiles["ollama-epm"].Agent != "carl" {
 		t.Fatalf("profiles: %v %+v", err, profiles)
+	}
+	legacy, err := parseProfiles([]byte("profiles:\n  old-local:\n    agent: ollama\n    model: x\n    effort: low\n    time_limit: 1m\n"))
+	if err != nil || canonicalAgent(legacy["old-local"].Agent) != "carl" {
+		t.Fatalf("legacy profile: %v %+v", err, legacy)
 	}
 	for _, bad := range []string{"profiles:\n  test:\n    agent: codex\n    model: x\n    effort: huge\n    time_limit: 1m\n", "profiles:\n  test:\n    agent: codex\n    model: x\n    effort: low\n    time_limit: 0s\n", "profiles:\n  test:\n    agent: codex\n    model: x\n    effort: low\n    mystery: x\n    time_limit: 1m\n"} {
 		if _, err := parseProfiles([]byte(bad)); err == nil {

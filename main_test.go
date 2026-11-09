@@ -267,6 +267,8 @@ func TestStartRole(t *testing.T) {
 		agent, role, want string
 	}{
 		{"claude", "", "epm"},
+		{"carl", "", "epm"},
+		{"ollama", "", "epm"},
 		{"codex", "", "coder"},
 		{"claude", "epm", "epm"},
 		{"claude", "coder", "coder"},
@@ -274,6 +276,33 @@ func TestStartRole(t *testing.T) {
 	} {
 		if got := startRole(tt.agent, tt.role); got != tt.want {
 			t.Errorf("startRole(%q, %q) = %q, want %q", tt.agent, tt.role, got, tt.want)
+		}
+	}
+}
+
+func TestStartCarlRecordsIdentity(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "agent-bridge")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	for _, agent := range []string{"carl", "ollama"} {
+		cmd := exec.Command(bin, "start", "--cwd", tmp, "--name", "carl-test", "--agent", agent)
+		cmd.Env = append(os.Environ(), "AGENT_BRIDGE_STATE_DIR="+filepath.Join(tmp, "state"), "AGENT_BRIDGE_LAUNCH_MODE=direct")
+		cmd.Stdin = strings.NewReader("Report status.")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("start %s: %v: %s", agent, err, out)
+		}
+		id := strings.TrimSpace(string(out))
+		jobDir := filepath.Join(tmp, "state", "jobs", id, "job.json")
+		b, err := os.ReadFile(jobDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var j Job
+		if err := json.Unmarshal(b, &j); err != nil || j.Agent != "carl" || j.Role != "epm" || j.Profile != "ollama-epm" {
+			t.Fatalf("start %s: %+v %v", agent, j, err)
 		}
 	}
 }

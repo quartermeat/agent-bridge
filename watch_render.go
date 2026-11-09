@@ -10,7 +10,7 @@ import (
 
 func renderWatchFrame(s Snapshot, origin string, previous map[string]TokenUsage) []string {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "Claude / Codex / local activity — %s UTC (%s; Ctrl-C to exit)\n\n", s.SampledAt.Format("15:04:05"), origin)
+	fmt.Fprintf(&b, "Claude / Codex / Carl / local activity — %s UTC (%s; Ctrl-C to exit)\n\n", s.SampledAt.Format("15:04:05"), origin)
 	if s.Steinberger != nil && s.Steinberger.Health != "healthy" {
 		fmt.Fprintf(&b, "*** STEINBERGER UNHEALTHY: %s ***\n", s.Steinberger.Reason)
 	}
@@ -47,7 +47,7 @@ func renderWatchFrame(s Snapshot, origin string, previous map[string]TokenUsage)
 			marker = " ↺"
 		}
 		fmt.Fprintf(&b, "%-7s %-20s %-20s %s%s\n", a.Provider, a.ActivityState, a.Model, a.Cwd, marker)
-		if a.Provider == "local" && a.Name == "carl" {
+		if a.Provider == "carl" && a.Name == "carl" {
 			age := s.SampledAt.Sub(a.SampledAt).Round(time.Second)
 			if age < 0 {
 				age = 0

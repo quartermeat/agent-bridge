@@ -275,6 +275,7 @@ func TestCarlSessionsRemainDistinctInSnapshot(t *testing.T) {
 	t.Setenv("AGENT_BRIDGE_HOME", home)
 	t.Setenv("AGENT_BRIDGE_STATE_DIR", filepath.Join(home, "bridge"))
 	t.Setenv("AGENT_BRIDGE_ACTIVITY_DIR", filepath.Join(home, "activity"))
+	firstID := ""
 	for i, model := range []string{"model-a", "model-b"} {
 		path, a, err := localActivityPath("harness", model)
 		if err != nil {
@@ -282,9 +283,23 @@ func TestCarlSessionsRemainDistinctInSnapshot(t *testing.T) {
 		}
 		a.Name, a.Phase, a.Detail, a.SessionID = "carl", "ready", "", a.ID
 		a.Model, a.Turns = model, i+1
+		if i == 0 {
+			firstID = a.ID
+		}
 		if err := writeJSONPrivate(path, a); err != nil {
 			t.Fatal(err)
 		}
+	}
+	child := Job{ID: "child-job", Agent: "codex", Role: "coder", Status: "running", CreatedAt: time.Now().UTC(), SpawnedBy: &Spawner{AgentID: firstID, Provider: "carl"}}
+	childDir, err := jobDir(child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(childDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJob(child); err != nil {
+		t.Fatal(err)
 	}
 	s, err := collectSnapshot()
 	if err != nil {
@@ -294,8 +309,11 @@ func TestCarlSessionsRemainDistinctInSnapshot(t *testing.T) {
 	for _, a := range s.Agents {
 		if a.Name == "carl" {
 			ids[a.ID] = true
-			if a.ActivityState != "ready" || a.Turns == 0 {
+			if a.Provider != "carl" || a.ActivityState != "ready" || a.Turns == 0 {
 				t.Fatalf("Carl snapshot: %+v", a)
+			}
+			if a.ID == firstID && (len(a.ActiveJobIDs) != 1 || a.ActiveJobIDs[0] != "child-job") {
+				t.Fatalf("Carl child attribution: %+v", a)
 			}
 		}
 	}
@@ -306,7 +324,7 @@ func TestCarlSessionsRemainDistinctInSnapshot(t *testing.T) {
 
 func TestCarlWatchStatusAndCounts(t *testing.T) {
 	now := time.Now().UTC()
-	a := AgentUsage{ID: "local-harness-1", Provider: "local", Name: "carl", Phase: "tool", Model: "model-a", SampledAt: now.Add(-2 * time.Second), Turns: 3, Tools: 7, Tool: "read_file"}
+	a := AgentUsage{ID: "local-harness-1", Provider: "carl", Name: "carl", Phase: "tool", Model: "model-a", SampledAt: now.Add(-2 * time.Second), Turns: 3, Tools: 7, Tool: "read_file"}
 	classifyAgent(&a, nil)
 	s := Snapshot{SampledAt: now, Agents: []AgentUsage{a}}
 	frame := strings.Join(renderWatchFrame(s, "direct", map[string]TokenUsage{}), "\n")
@@ -314,6 +332,29 @@ func TestCarlWatchStatusAndCounts(t *testing.T) {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("missing %q in frame: %s", want, frame)
 		}
+	}
+}
+
+func TestHistoricalOllamaJobRemainsReadable(t *testing.T) {
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
+	j := Job{ID: "old-ollama", Agent: "ollama", Role: "epm", Status: "completed", CreatedAt: time.Now().UTC()}
+	dir, err := jobDir(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJob(j); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readJob(j.ID)
+	if err != nil || got.Agent != "ollama" {
+		t.Fatalf("historical job: %+v %v", got, err)
+	}
+	frame := strings.Join(renderWatchFrame(Snapshot{SampledAt: time.Now(), Jobs: []Job{got}}, "test", map[string]TokenUsage{}), "\n")
+	if !strings.Contains(frame, "ollama/epm") {
+		t.Fatalf("historical job label: %s", frame)
 	}
 }
 

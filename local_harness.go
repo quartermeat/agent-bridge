@@ -844,9 +844,10 @@ func (s *harnessSession) spawnAgent(a map[string]string) string {
 	if a["role"] != "coder" && a["role"] != "epm" {
 		return spawnFieldError("role", "must be coder or epm")
 	}
-	if a["agent"] != "codex" && a["agent"] != "claude" && a["agent"] != "ollama" && a["agent"] != "auto" {
-		return spawnFieldError("agent", "must be codex, claude, ollama, or auto")
+	if a["agent"] != "codex" && a["agent"] != "claude" && a["agent"] != "carl" && a["agent"] != "ollama" && a["agent"] != "auto" {
+		return spawnFieldError("agent", "must be codex, claude, carl, or auto")
 	}
+	a["agent"] = canonicalAgent(a["agent"])
 	if !taskName.MatchString(a["task"]) {
 		return spawnFieldError("task", "must be short kebab case")
 	}

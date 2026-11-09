@@ -236,7 +236,7 @@ func selectWatchLines(lines []string, filter watchFilter, compact bool) []string
 			if section == "jobs" || section == "steinberger" {
 				continue
 			}
-			if section == "header" && !strings.HasPrefix(clean, "local") {
+			if section == "header" && !strings.HasPrefix(clean, "local") && !strings.HasPrefix(clean, "carl") {
 				continue
 			}
 		case filterActive:
@@ -254,7 +254,7 @@ func selectWatchLines(lines []string, filter watchFilter, compact bool) []string
 			if clean == "" || strings.HasPrefix(clean, "  usage") || strings.HasPrefix(clean, "  input") {
 				continue
 			}
-			if section == "header" && !(strings.HasPrefix(clean, "claude ") || strings.HasPrefix(clean, "codex ") || strings.HasPrefix(clean, "local ")) {
+			if section == "header" && !(strings.HasPrefix(clean, "claude ") || strings.HasPrefix(clean, "codex ") || strings.HasPrefix(clean, "carl ") || strings.HasPrefix(clean, "local ")) {
 				continue
 			}
 			if section == "jobs" && (clean == "Bridge jobs:" || strings.Contains(clean, "  none in")) {

@@ -252,7 +252,7 @@ func startRole(agent, role string) string {
 	if role != "" {
 		return role
 	}
-	if agent == "claude" || agent == "ollama" {
+	if agent == "claude" || agent == "carl" || agent == "ollama" {
 		return "epm"
 	}
 	return "coder"
@@ -263,7 +263,7 @@ func start(args []string) error {
 	cwd := f.String("cwd", "", "Git worktree or project directory")
 	name := f.String("name", "", "Short job label")
 	write := f.Bool("write", false, "Allow workspace-write sandbox")
-	agent := f.String("agent", "codex", "Backend: codex, claude, or ollama")
+	agent := f.String("agent", "codex", "Agent: codex, claude, or carl (ollama is a legacy alias)")
 	role := f.String("role", "", "Role: coder or epm (default: epm with --agent claude, coder with --agent codex)")
 	profileName := f.String("profile", "", "Named job profile")
 	modelName := f.String("model", "", "Ollama model override")
@@ -277,6 +277,7 @@ func start(args []string) error {
 	if err := f.Parse(args); err != nil {
 		return err
 	}
+	*agent = canonicalAgent(*agent)
 	*role = startRole(*agent, *role)
 	if err := validAgentRoleFB(*agent, *role, *fallbackFor); err != nil {
 		return err
@@ -338,22 +339,22 @@ func start(args []string) error {
 	if !ok {
 		return fmt.Errorf("unknown profile %q", *profileName)
 	}
-	if profile.Agent != *agent {
+	if canonicalAgent(profile.Agent) != *agent {
 		return errors.New("profile agent does not match --agent")
 	}
 	if *modelName != "" {
-		if *agent != "ollama" || strings.ContainsAny(*modelName, " \t\n") {
+		if *agent != "carl" || strings.ContainsAny(*modelName, " \t\n") {
 			return errors.New("--model requires a valid Ollama model name")
 		}
 		profile.Model = *modelName
 	}
-	if *role == "epm" && *agent != "ollama" && *profileName != "claude-epm" && *profileName != "claude-deep" {
+	if *role == "epm" && *agent != "carl" && *profileName != "claude-epm" && *profileName != "claude-deep" {
 		return errors.New("EPM needs an EPM-capable profile")
 	}
 	if *role == "coder" && (*profileName == "claude-epm" || *profileName == "ollama-epm") {
 		return errors.New("EPM profile is for EPM jobs")
 	}
-	if (*agent == "claude" || *agent == "ollama") && *role == "epm" && *write {
+	if (*agent == "claude" || *agent == "carl") && *role == "epm" && *write {
 		if err := validateDocOwns(string(prompt)); err != nil {
 			return err
 		}
@@ -368,7 +369,7 @@ func start(args []string) error {
 	var spawner *Spawner
 	if *parentJob != "" {
 		parent, e := readJob(*parentJob)
-		if e != nil || parent.Status != "running" || (parent.Agent != "claude" && parent.Agent != "ollama") || parent.Role != "epm" || !alive(parent.WorkerPID, parent.WorkerStart) {
+		if e != nil || parent.Status != "running" || (parent.Agent != "claude" && parent.Agent != "carl" && parent.Agent != "ollama") || parent.Role != "epm" || !alive(parent.WorkerPID, parent.WorkerStart) {
 			return errors.New("parent job is not a running EPM")
 		}
 		spawner = &Spawner{AgentID: parent.ID, Provider: parent.Agent, SessionID: parent.SessionID}
@@ -428,7 +429,7 @@ func start(args []string) error {
 		return err
 	}
 	if os.Getenv("AGENT_BRIDGE_LAUNCH_MODE") != "direct" {
-		if *agent == "ollama" {
+		if *agent == "carl" {
 			cmd := exec.Command("systemd-run", "--user", "--quiet", "--collect", "--service-type=exec", "--unit=agent-bridge-"+id, "--setenv=AGENT_BRIDGE_STATE_DIR="+r, self, "_worker", id)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				j.Status, j.Error = "failed", strings.TrimSpace(string(out))
@@ -502,12 +503,12 @@ func worker(id string) error {
 		return finishError(&j, err)
 	}
 	defer stderr.Close()
-	if (j.Agent == "claude" || j.Agent == "ollama") && j.Role == "epm" {
+	if (j.Agent == "claude" || j.Agent == "carl" || j.Agent == "ollama") && j.Role == "epm" {
 		if err := snapshotClaudeWorktree(j); err != nil {
 			return finishError(&j, err)
 		}
 	}
-	if j.Agent == "ollama" {
+	if j.Agent == "carl" || j.Agent == "ollama" {
 		prompt, err := io.ReadAll(io.LimitReader(stdin, 1<<20+1))
 		if err != nil {
 			return finishError(&j, err)

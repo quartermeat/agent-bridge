@@ -49,6 +49,20 @@ func TestHarnessSpawnStructuredRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := map[string]any{"role": "coder", "agent": "codex", "repo": cwd, "task": "build-snake", "reason": "Build Snake"}
+	t.Run("Carl agent", func(t *testing.T) {
+		for _, agent := range []string{"carl", "ollama"} {
+			args := map[string]any{"role": "coder", "agent": agent, "repo": cwd, "task": "carl-worker", "reason": "Test", "goal": "Build Snake", "owns": []string{"main.go"}, "checks": []string{"go test ./..."}}
+			got := testSpawnCall(&s, args)
+			if !strings.Contains(got, "still queued") {
+				t.Fatal(got)
+			}
+			id := strings.Fields(got)[1]
+			rec, err := readRecord(spool, id)
+			if err != nil || rec.Request.Agent != "carl" {
+				t.Fatalf("%s: %+v %v", agent, rec.Request, err)
+			}
+		}
+	})
 	t.Run("inline and relative paths", func(t *testing.T) {
 		args := map[string]any{}
 		for k, v := range base {
