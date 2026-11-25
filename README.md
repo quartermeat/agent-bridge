@@ -44,6 +44,9 @@ agent-bridge ask --provider ollama --list-models
 agent-bridge request --file launch.yaml | request-status REQUEST_ID
 agent-bridge launcher [--once] | approvals | approve [--profile NAME] REQUEST_ID | deny REQUEST_ID
 agent-bridge telegram pair | telegram serve | telegram send TEXT | telegram nudge | telegram status
+agent-bridge pipe send --peer NAME [--from AGENT] < message.txt
+agent-bridge pipe inbox --peer NAME | pipe ack --peer NAME ID... | pipe status
+agent-bridge pipe authorized-key --peer NAME --pub FILE
 agent-bridge schedule add FILE | schedule list [--json] | schedule show ID | schedule remove ID | schedule run ID
 agent-bridge list | show JOB_ID | wait JOB_ID... | stop JOB_ID | ack JOB_ID
 agent-bridge snapshot | latest | watch [--interval 2s] [--plain] [--once]
@@ -118,6 +121,10 @@ The `agent-bridge-monitor` user service samples every two seconds to `~/.local/s
 ## Telegram
 
 See [Telegram channel](docs/TELEGRAM.md) for pairing, the long-poll user service, EPM sessions, approval buttons, and the approval-gated nudge schedule. Telegram bot messages are not end-to-end encrypted.
+
+## Message pipe
+
+The [message-only pipe](docs/PIPE.md) uses an SSH forced command to exchange queued JSON messages with a named peer. It never starts jobs or approves actions. `pipe authorized-key` prints an `authorized_keys` line for manual installation; it does not install a key.
 
 ## Build and check
 

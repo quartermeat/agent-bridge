@@ -47,3 +47,10 @@ Launcher 2026-10-26 (v0.19.0): spool launcher, Claude jobs, roles, profiles and 
 ## v0.28.2 Carl live monitor (2026-11-07)
 
 Interactive Carl now writes private atomic status records on a two-second heartbeat. Snapshot/latest and watch expose phase, model, cwd, usage, tool name, turn/tool counts, and age; conversation and tool payload text stay out of monitor records. Ready, thinking, tool, confirmation, error, cancellation, and exit are tracked. Exited records are omitted and crashed sessions age out after five seconds. Existing idle completion filtering and Ollama/bridge sections remain.
+
+## v0.29.0 message pipe (2026-11-25, Claude EPM; Codex coders bridge-pipe, bridge-pipe-fix)
+- `agent-bridge pipe` is a message-only channel for a peer behind an SSH forced command (docs/PIPE.md). Messages never start jobs or approve anything.
+- Verified by the coordinator: full suite, vet, race x3, every pipe test alone under umask 0002/0022/0077, and a built-binary smoke run with isolated state and a hostile `SSH_ORIGINAL_COMMAND`.
+- First-pass race checks failed here because test state dirs followed the umask; fixed in the second job.
+- Accepted limit: successful calls are each audited, so a peer flooding at 120/min can rotate the audit history in a few hours.
+- Not done: installing the binary, the onion, the peer key in authorized_keys, and a test over real SSH/mobile data.
