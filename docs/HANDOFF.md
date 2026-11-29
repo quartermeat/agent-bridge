@@ -1,4 +1,8 @@
-# Voice daemon handoff
+# Agent bridge handoff
+
+## v0.33.1 Carl turn diagnostics (2026-11-29)
+
+Carl now appends private, payload-free turn metrics to `~/.local/state/agent-bridge/carl/turns.jsonl` after each turn. See `docs/OLLAMA-HARNESS.md` for fields and inspection. The existing audit and live monitor continue. The installed Carl process must be relaunched to use this version; it cannot backfill earlier turns. The worker verified formatting, Go tests, and vet. No live Carl process was restarted during integration.
 
 ## v0.28.3 Carl identity (2026-11-09)
 

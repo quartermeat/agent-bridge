@@ -369,6 +369,87 @@ func TestHarnessToolLoopAndLimits(t *testing.T) {
 	if err != nil || got != "done" || n != 2 || s.Usage.Input != 7 || s.Usage.Output != 3 || !strings.Contains(events.String(), "hello") || !strings.Contains(out.String(), "Carl: thinking") || !strings.Contains(out.String(), "Carl: read_file note.md") {
 		t.Fatalf("got %q err %v n %d usage %+v events %q", got, err, n, s.Usage, events.String())
 	}
+	p, err := harnessDiagnosticsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diagnostic harnessTurnDiagnostic
+	if err := json.Unmarshal(bytes.TrimSpace(b), &diagnostic); err != nil {
+		t.Fatal(err)
+	}
+	if diagnostic.ModelRequests != 2 || diagnostic.ToolCalls != 1 || diagnostic.ToolErrors != 0 || diagnostic.Usage.Input != 7 || diagnostic.Usage.Output != 3 {
+		t.Fatalf("diagnostic: %+v", diagnostic)
+	}
+}
+
+func TestHarnessTurnDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, outcome, category string
+		cancel                            bool
+	}{
+		{name: "completed", response: `{"message":{"role":"assistant","content":"secret reply"},"done":true,"prompt_eval_count":7,"eval_count":3}`, outcome: "completed"},
+		{name: "model failure", response: `{"error":"secret server error"}`, outcome: "failed", category: "model_failure"},
+		{name: "cancelled", cancel: true, outcome: "cancelled", category: "cancellation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+			fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/api/show" {
+					return harnessResponse(`{}`), nil
+				}
+				if tc.cancel {
+					return &http.Response{StatusCode: 200, Body: contextBlockingReader{r.Context()}, Header: make(http.Header)}, nil
+				}
+				return harnessResponse(tc.response), nil
+			})
+			s := harnessSession{Model: "test-model", Cwd: t.TempDir(), JobID: "test-session"}
+			ctx, cancel := context.WithCancel(context.Background())
+			if tc.cancel {
+				go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+			}
+			_, err := s.turn(ctx, "secret prompt", "http://ollama.test")
+			cancel()
+			if (tc.outcome == "completed") != (err == nil) {
+				t.Fatal(err)
+			}
+			path := filepath.Join(state, "carl", "turns.jsonl")
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "secret") || strings.Contains(string(b), "prompt") || strings.Contains(string(b), "reply") {
+				t.Fatalf("diagnostics contain payload: %s", b)
+			}
+			var entry harnessTurnDiagnostic
+			if err := json.Unmarshal(bytes.TrimSpace(b), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Outcome != tc.outcome || entry.ErrorCategory != tc.category || entry.Session != "test-session" || entry.Model != "test-model" || entry.Cwd != s.Cwd || entry.ModelRequests != 1 || entry.ElapsedMS < 0 || entry.Time.IsZero() {
+				t.Fatalf("entry: %+v", entry)
+			}
+			if tc.outcome == "completed" && (entry.Usage.Input != 7 || entry.Usage.Output != 3) {
+				t.Fatalf("usage: %+v", entry.Usage)
+			}
+			for _, p := range []string{filepath.Dir(path), path} {
+				info, err := os.Stat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := os.FileMode(0600)
+				if info.IsDir() {
+					want = 0700
+				}
+				if info.Mode().Perm() != want {
+					t.Fatalf("%s mode %v", p, info.Mode().Perm())
+				}
+			}
+		})
+	}
 }
 
 func TestHarnessHostAccessConfirmAndAudit(t *testing.T) {
