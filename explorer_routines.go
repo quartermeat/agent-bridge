@@ -151,7 +151,11 @@ func (e *explorer) survival(ctx context.Context, state map[string]json.RawMessag
 		e.foodFailed = false
 		return nil
 	}
-	return e.eat(ctx)
+	result := e.runRoutine(ctx, "eat", nil, "explorer")
+	if !result.OK {
+		return errors.New(result.Reason)
+	}
+	return nil
 }
 
 // eat presses the hotbar food key once and re-checks the vitals.
@@ -193,7 +197,7 @@ func (e *explorer) opportunistic(ctx context.Context, p explorerPoint) bool {
 	if e.hydration >= 0 && e.hydration < explorerThirsty {
 		if plant, ok := e.nearestTarget(p, explorerIsPlant, 60); ok {
 			moved = true
-			if err := e.gatherPlant(ctx, plant); err != nil && ctx.Err() == nil {
+			if result := e.runRoutine(ctx, "gather_plant", map[string]any{"name": plant.Name}, "explorer"); !result.OK && ctx.Err() == nil {
 				e.logf("explorer routine gather_plant failed")
 				e.actions["gather_plant failed"]++
 			}
@@ -209,7 +213,7 @@ func (e *explorer) opportunistic(ctx context.Context, p explorerPoint) bool {
 		}
 		if ore, ok := e.nearestTarget(p, explorerIsOre, explorerOreReachM); ok {
 			moved = true
-			if err := e.harvestNearestOre(ctx, ore); err != nil && ctx.Err() == nil {
+			if result := e.runRoutine(ctx, "harvest_nearest_ore", map[string]any{"name": ore.Name}, "explorer"); !result.OK && ctx.Err() == nil {
 				e.logf("explorer routine harvest_nearest_ore failed")
 				e.actions["harvest_nearest_ore failed"]++
 			}

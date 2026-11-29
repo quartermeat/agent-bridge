@@ -51,12 +51,11 @@ type explorerGrid struct {
 }
 
 type explorerConfig struct {
-	Mailbox, StateDir, Notes, FoodKey, LocalModel string
-	CellM, RadiusM                                float64
-	Minutes                                       float64
-	HarvestSeconds                                int
-	CrewmateEvery                                 time.Duration
-	Home                                          *explorerPoint
+	Mailbox, StateDir, Notes, FoodKey, Mode string
+	CellM, RadiusM                          float64
+	Minutes                                 float64
+	HarvestSeconds                          int
+	Home                                    *explorerPoint
 }
 
 // explorerActor is one nearby result, with its location converted to metres.
@@ -79,26 +78,27 @@ type explorerMove struct {
 }
 
 type explorer struct {
-	config                                  explorerConfig
-	grid                                    explorerGrid
-	seenNames                               map[string]bool
-	seenClasses                             map[string]bool
-	tried                                   map[string]bool // routine targets already attempted this run
-	noted                                   map[string]bool // one-off notes already written
-	actions                                 map[string]int
-	stops, stuckRun, newActors              int
-	hydration                               float64 // fraction of max, or -1 if unknown
-	foodFailed, moving                      bool
-	nearby                                  []explorerActor
-	quests                                  explorerQuests
-	newObject                               *explorerActor
-	lastSummary, lastCrewmate, lastProgress time.Time
+	config                     explorerConfig
+	grid                       explorerGrid
+	seenNames                  map[string]bool
+	seenClasses                map[string]bool
+	tried                      map[string]bool // routine targets already attempted this run
+	noted                      map[string]bool // one-off notes already written
+	actions                    map[string]int
+	stops, stuckRun, newActors int
+	hydration                  float64 // fraction of max, or -1 if unknown
+	foodFailed, moving         bool
+	landerExited               bool
+	nearby                     []explorerActor
+	quests                     explorerQuests
+	lastSummary, lastProgress  time.Time
+	control                    explorerControl
+	lastRoutines               []explorerRoutineLog
+	skipControl                bool // hermetic mailbox tests do not need a listener
 
 	call   func(context.Context, string, json.RawMessage, time.Duration) map[string]any
 	input  func(context.Context, string, map[string]any) error
 	pause  func(context.Context, time.Duration) error
-	ask    func(context.Context, string) map[string]any
-	model  func(context.Context, string, string) (string, TokenUsage, error)
 	jitter func() float64
 	logf   func(string, ...any)
 }
@@ -125,8 +125,7 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.Float64Var(&cfg.CellM, "cell-m", 40, "Grid cell size in metres")
 	f.Float64Var(&cfg.RadiusM, "radius-m", 400, "Exploration radius in metres")
 	f.Float64Var(&cfg.Minutes, "minutes", 0, "Run duration in minutes (0 means until stopped)")
-	f.StringVar(&cfg.LocalModel, "local-model", "", "Optional Ollama model for choices")
-	f.DurationVar(&cfg.CrewmateEvery, "crewmate-every", 0, "Minimum interval for cloud guidance, such as 15m (0 disables)")
+	f.StringVar(&cfg.Mode, "mode", "autonomous", "Explorer mode: autonomous or manual")
 	f.StringVar(&cfg.FoodKey, "food-key", "4", "Hotbar key for food")
 	f.IntVar(&cfg.HarvestSeconds, "harvest-seconds", 30, "Longest ore harvest in seconds (0 disables)")
 	home := f.String("home", "", "Grid origin x,y in metres (default: starting position)")
@@ -135,7 +134,7 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	}
 	if f.NArg() != 0 || !finite(cfg.CellM) || !finite(cfg.RadiusM) || !finite(cfg.Minutes) ||
 		cfg.CellM <= 0 || cfg.RadiusM < cfg.CellM || cfg.RadiusM > 10000 || cfg.RadiusM/cfg.CellM > 200 ||
-		cfg.Minutes < 0 || cfg.CrewmateEvery < 0 || cfg.HarvestSeconds < 0 || cfg.HarvestSeconds > 300 {
+		cfg.Minutes < 0 || (cfg.Mode != "autonomous" && cfg.Mode != "manual") || cfg.HarvestSeconds < 0 || cfg.HarvestSeconds > 300 {
 		return cfg, errors.New("invalid explorer arguments")
 	}
 	if _, ok := captainKey(cfg.FoodKey); !ok {
@@ -244,14 +243,9 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 	e.input = func(ctx context.Context, name string, args map[string]any) error {
 		return captainInput(ctx, realCaptainCommand, frame, name, args)
 	}
-	e.ask = func(ctx context.Context, q string) map[string]any { return captainAskCrewmate(ctx, cfg.Mailbox, q) }
-	e.model = func(ctx context.Context, system, prompt string) (string, TokenUsage, error) {
-		base, err := ollamaBase()
-		if err != nil {
-			return "", TokenUsage{}, err
-		}
-		answer, usage, _, _, err := ollamaCompletion(ctx, base, cfg.LocalModel, system, prompt)
-		return answer, usage, err
+	e.control.mode = cfg.Mode
+	if e.control.mode == "" {
+		e.control.mode = "autonomous"
 	}
 	return e
 }
@@ -309,8 +303,16 @@ func (e *explorer) explore(ctx context.Context) error {
 	if err := e.loadGrid(p); err != nil {
 		return err
 	}
+	stopControl := func() {}
+	if !e.skipControl {
+		stopControl, err = e.startControl(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	e.lastSummary = time.Now()
 	defer func() {
+		stopControl()
 		// An interrupted move_to keeps steering in game until it is stopped.
 		if e.moving && ctx.Err() != nil {
 			e.halt()
@@ -320,27 +322,51 @@ func (e *explorer) explore(ctx context.Context) error {
 		}
 	}()
 	for ctx.Err() == nil {
+		if !e.control.autonomous() {
+			if e.pause(ctx, 200*time.Millisecond) != nil {
+				break
+			}
+			continue
+		}
+		e.control.workMu.Lock()
+		if !e.control.autonomous() {
+			e.control.workMu.Unlock()
+			continue
+		}
 		if p, err = e.stop(ctx, p); err != nil {
+			e.control.workMu.Unlock()
 			return err
 		}
 		if ctx.Err() != nil {
+			e.control.workMu.Unlock()
 			break
 		}
-		frontier := e.grid.frontier(p, e.jitter)
-		if len(frontier) == 0 {
+		if !e.landerExited && e.indoor(p) {
+			out := e.runRoutine(ctx, "exit_lander", nil, "explorer")
+			e.control.workMu.Unlock()
+			if !out.OK {
+				if e.pause(ctx, explorerRetry) != nil {
+					break
+				}
+			}
+			continue
+		}
+		if len(e.grid.frontier(p, e.jitter)) == 0 {
+			e.control.workMu.Unlock()
 			e.logf("explorer complete: %d cells", len(e.grid.Cells))
 			return nil
 		}
-		leg := e.nextLeg(ctx, p, frontier)
-		reached, err := e.travel(ctx, p, leg)
+		out := e.runRoutine(ctx, "explore_frontier", map[string]any{"from": p}, "explorer")
 		if ctx.Err() != nil {
+			e.control.workMu.Unlock()
 			break
 		}
-		if err != nil {
+		if !out.OK && out.Reason == "move unavailable" {
+			e.control.workMu.Unlock()
 			// The game did not answer, or something else cancelled the move.
 			// Neither says anything about the cell, so leave the grid alone.
 			wait := explorerRetry
-			if errors.Is(err, errExplorerCancelled) {
+			if out.Evidence["cancelled"] == true {
 				// Probably a human taking over (crew stop); stay out of the way.
 				wait = explorerYield
 				e.logf("explorer move cancelled in game; yielding")
@@ -352,24 +378,14 @@ func (e *explorer) explore(ctx context.Context) error {
 			}
 			continue
 		}
-		if leg.cell != nil {
-			if reached {
-				leg.cell.Visited = true
-			} else {
-				leg.cell.Blocked = true
-				e.actions["blocked cell"]++
-			}
-			if err := e.saveGrid(); err != nil {
-				return err
-			}
-		}
 		e.progress()
 		if time.Since(e.lastSummary) >= explorerSummaryEvery {
 			if err := e.summary(); err != nil {
+				e.control.workMu.Unlock()
 				return err
 			}
 		}
-		e.guidance(ctx)
+		e.control.workMu.Unlock()
 	}
 	return nil
 }
@@ -384,6 +400,9 @@ func (e *explorer) stop(ctx context.Context, previous explorerPoint) (explorerPo
 			_ = e.pause(ctx, time.Second)
 		}
 		return previous, nil
+	}
+	if !e.landerExited && e.indoor(p) {
+		return p, nil
 	}
 	if e.opportunistic(ctx, p) && ctx.Err() == nil {
 		if moved, err := e.playerLocation(ctx); err == nil {
@@ -578,8 +597,12 @@ func explorerActors(result map[string]json.RawMessage) ([]explorerActor, error) 
 // move runs one sprinting move_to. An error means the move says nothing about
 // whether the target is reachable.
 func (e *explorer) move(ctx context.Context, p explorerPoint, stopM float64) (explorerMove, error) {
+	return e.moveTimed(ctx, p, stopM, 30)
+}
+
+func (e *explorer) moveTimed(ctx context.Context, p explorerPoint, stopM, timeoutS float64) (explorerMove, error) {
 	e.moving = true
-	result, err := e.tool(ctx, "move_to", map[string]any{"x": p.X, "y": p.Y, "stop_m": stopM, "timeout_s": 30, "sprint": true}, 35*time.Second)
+	result, err := e.tool(ctx, "move_to", map[string]any{"x": p.X, "y": p.Y, "stop_m": stopM, "timeout_s": timeoutS, "sprint": true}, time.Duration(timeoutS+5)*time.Second)
 	if ctx.Err() != nil {
 		return explorerMove{}, ctx.Err()
 	}
@@ -726,8 +749,6 @@ func (e *explorer) recordActors(actors []explorerActor) error {
 			continue
 		}
 		e.seenClasses[a.Class] = true
-		object := a
-		e.newObject = &object
 		if err := e.note("discovery", fmt.Sprintf("%s (%s) at %.1f,%.1f,%.1f m near cell %s", a.Class, a.Kind, a.Loc.X, a.Loc.Y, a.Loc.Z, e.grid.closest(a.Loc))); err != nil {
 			return err
 		}
@@ -772,25 +793,6 @@ func (e *explorer) summary() error {
 	return e.note("actions-needed", e.gaps())
 }
 
-func (e *explorer) guidance(ctx context.Context) {
-	if e.config.CrewmateEvery == 0 || !e.lastCrewmate.IsZero() && time.Since(e.lastCrewmate) < e.config.CrewmateEvery {
-		return
-	}
-	e.lastCrewmate = time.Now()
-	q := fmt.Sprintf("Explorer visited %d/%d cells and found %d new actors. Action gaps: %s. What should I prioritize next? Reply briefly.", e.visited(), len(e.grid.Cells), e.newActors, e.gaps())
-	c, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	r := e.ask(c, q)
-	s, ok := explorerText(r)
-	if bad, _ := r["isError"].(bool); bad || !ok {
-		e.logf("explorer crewmate guidance unavailable")
-		return
-	}
-	if err := e.note("guidance", s); err != nil {
-		e.logf("explorer note write failed")
-	}
-}
-
 func (e *explorer) visited() int {
 	n := 0
 	for _, c := range e.grid.Cells {
@@ -813,58 +815,6 @@ func (e *explorer) progress() {
 	e.logf("%s", line)
 }
 
-// explorerChoice accepts exactly one digit in 1..count; anything else means 1,
-// the deterministic choice.
-func explorerChoice(answer string, count int) int {
-	answer = strings.TrimSpace(answer)
-	if len(answer) != 1 || answer[0] < '1' || int(answer[0]-'0') > count {
-		return 1
-	}
-	return int(answer[0] - '0')
-}
-
-// nextLeg picks the nearest frontier cell. With a local model, being stuck
-// twice in a row or finding a new kind of object lets the model choose instead.
-func (e *explorer) nextLeg(ctx context.Context, from explorerPoint, frontier []*explorerCell) explorerLeg {
-	object := e.newObject
-	e.newObject = nil
-	fallback := explorerLeg{label: "nearest unexplored cell", cell: frontier[0], target: e.grid.point(frontier[0])}
-	var reasons []string
-	if e.stuckRun >= 2 {
-		reasons = append(reasons, "stuck twice in a row")
-	}
-	if object != nil {
-		reasons = append(reasons, "new object "+object.Class+" ("+object.Kind+")")
-	}
-	if e.config.LocalModel == "" || len(reasons) == 0 {
-		return fallback
-	}
-	e.stuckRun = 0
-	options := []explorerLeg{fallback}
-	for _, cell := range frontier[1:min(len(frontier), 3)] {
-		options = append(options, explorerLeg{label: "another unexplored cell", cell: cell, target: e.grid.point(cell)})
-	}
-	options = append(options, explorerLeg{label: "return home", target: e.grid.Home})
-	if object != nil && object.Kind != "enemy" {
-		options = append(options, explorerLeg{label: "approach the new object", target: object.Loc})
-	}
-	return e.choose(ctx, strings.Join(reasons, "; "), from, options)
-}
-
-func (e *explorer) choose(ctx context.Context, reason string, from explorerPoint, options []explorerLeg) explorerLeg {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Situation: %s. Position %.0f,%.0f m. Gaps: %s.\n", reason, from.X, from.Y, e.gaps())
-	for i, o := range options {
-		fmt.Fprintf(&b, "%d. %s at %.0f,%.0f (%.0f m away)\n", i+1, o.label, o.target.X, o.target.Y, explorerDistance(from, o.target))
-	}
-	b.WriteString("Reply with one number only.")
-	c, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	answer, usage, err := e.model(c, "You pick the next move for a game explorer. Output one number only.", b.String())
-	e.logf("explorer local model tokens input=%d output=%d", usage.Input, usage.Output)
-	if err != nil {
-		e.logf("explorer local model unavailable")
-		return options[0]
-	}
-	return options[explorerChoice(answer, len(options))-1]
+func (e *explorer) nextLeg(_ context.Context, _ explorerPoint, frontier []*explorerCell) explorerLeg {
+	return explorerLeg{label: "nearest unexplored cell", cell: frontier[0], target: e.grid.point(frontier[0])}
 }

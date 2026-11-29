@@ -8,9 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,10 +56,32 @@ var crewmateTools = []crewmateTool{
 	{"game_notes", "Read shared learned facts; optionally filter lines case-insensitively.", crewmateSchema(map[string]any{"query": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}})},
 }
 
+var explorerReadTools = []crewmateTool{
+	{"explorer_status", "Read explorer control state and recent routines.", crewmateSchema(nil)},
+	{"map_query", "Query the explorer's discovered actor map.", crewmateSchema(map[string]any{"kind": map[string]any{"type": "string"}, "near": map[string]any{"type": "object", "properties": map[string]any{"x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}}}, "radius_m": map[string]any{"type": "number", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}})},
+}
+var explorerAngelTools = []crewmateTool{
+	{"explorer_pause", "Pause autonomous explorer work.", crewmateSchema(nil)},
+	{"explorer_resume", "Resume autonomous explorer work.", crewmateSchema(nil)},
+	{"explorer_run_routine", "Run a named explorer routine.", crewmateSchema(map[string]any{"name": map[string]any{"type": "string"}, "args": map[string]any{"type": "object"}}, "name")},
+	{"explorer_set_mode", "Set manual or autonomous explorer mode.", crewmateSchema(map[string]any{"mode": map[string]any{"type": "string", "enum": []string{"manual", "autonomous"}}}, "mode")},
+	{"explorer_list_routines", "List explorer routines.", crewmateSchema(nil)},
+}
+
+func crewmateMCPTools(angel bool) []crewmateTool {
+	tools := append(append([]crewmateTool{}, crewmateTools...), explorerReadTools...)
+	if angel {
+		tools = append(tools, explorerAngelTools...)
+	}
+	return tools
+}
+
 func crewmateMCPCommand(args []string) error {
 	f := flag.NewFlagSet("crewmate-mcp", flag.ContinueOnError)
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
 	notes := f.String("notes", "", "Shared Captain notes file")
+	stateDir := f.String("state-dir", "", "Bridge state directory")
+	angel := f.Bool("angel", false, "Enable explorer operator tools")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -65,13 +89,23 @@ func crewmateMCPCommand(args []string) error {
 		return errors.New("usage: agent-bridge crewmate-mcp --mailbox DIR [--notes PATH]")
 	}
 	if *notes == "" {
-		stateDir, err := root()
+		if *stateDir == "" {
+			var err error
+			*stateDir, err = root()
+			if err != nil {
+				return err
+			}
+		}
+		*notes = defaultCaptainNotes(*stateDir)
+	}
+	if *stateDir == "" {
+		var err error
+		*stateDir, err = root()
 		if err != nil {
 			return err
 		}
-		*notes = defaultCaptainNotes(stateDir)
 	}
-	return serveCrewmateMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes)
+	return serveCrewmateExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, *stateDir, *angel)
 }
 
 func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox string, notesPath ...string) error {
@@ -80,6 +114,21 @@ func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox 
 		notes = notesPath[0]
 	}
 	return serveMailboxMCP(ctx, in, out, mailbox, "crewmate", crewmateTools, func(ctx context.Context, name string, args json.RawMessage) map[string]any {
+		if name == "snapshot" {
+			return crewmateSnapshot(mailbox)
+		}
+		if name == "game_notes" {
+			return gameNotesCall(notes, args)
+		}
+		return crewmateCallGame(ctx, mailbox, name, args)
+	})
+}
+
+func serveCrewmateExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes, stateDir string, angel bool) error {
+	return serveMailboxMCP(ctx, in, out, mailbox, "crewmate", crewmateMCPTools(angel), func(ctx context.Context, name string, args json.RawMessage) map[string]any {
+		if name == "explorer_status" || name == "map_query" || strings.HasPrefix(name, "explorer_") {
+			return explorerMCPCall(ctx, stateDir, name, args, "crewmate")
+		}
 		if name == "snapshot" {
 			return crewmateSnapshot(mailbox)
 		}
@@ -143,7 +192,7 @@ func serveMailboxMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, 
 			}
 			reply(m.ID, map[string]any{"protocolVersion": p.ProtocolVersion,
 				"capabilities": map[string]any{"tools": map[string]any{}},
-				"serverInfo":   map[string]string{"name": serverName, "version": "0.32.1"}})
+				"serverInfo":   map[string]string{"name": serverName, "version": "0.35.0"}})
 		case "ping":
 			reply(m.ID, map[string]any{})
 		case "tools/list":
@@ -285,4 +334,110 @@ func crewmateSnapshot(mailbox string) map[string]any {
 		return crewmateToolText("invalid game state", true)
 	}
 	return crewmateToolText(string(result), false)
+}
+
+func crewmateAngelCommand(args []string) error {
+	if err := os.Chdir(os.Getenv("HOME")); err != nil {
+		return err
+	}
+	f := flag.NewFlagSet("crewmate", flag.ContinueOnError)
+	mailbox := f.String("mailbox", "", "Game mailbox directory")
+	state := f.String("state-dir", "", "Bridge state directory")
+	notes := f.String("notes", "", "Shared notes file")
+	angel := f.Bool("angel", false, "Enable explorer operator tools")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 || !*angel {
+		return errors.New("usage: agent-bridge crewmate --angel [--mailbox DIR] [--state-dir DIR] [--notes PATH]")
+	}
+	var err error
+	if *mailbox == "" {
+		*mailbox, err = defaultCrewmateMailbox()
+		if err != nil {
+			return err
+		}
+	}
+	if *state == "" {
+		*state, err = root()
+		if err != nil {
+			return err
+		}
+	}
+	if *notes == "" {
+		*notes = defaultCaptainNotes(*state)
+	}
+	return runAngelCrewmate(context.Background(), *mailbox, *state, *notes)
+}
+func newAngelCrewmateClaude(mailbox, state, notes string) (*voiceClaude, error) {
+	c, err := newCrewmateClaude(mailbox, state, notes)
+	if err != nil {
+		return nil, err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"crewmate": map[string]any{"type": "stdio", "command": self, "args": []string{"crewmate-mcp", "--mailbox", mailbox, "--notes", notes, "--state-dir", state, "--angel"}}}})
+	for i, arg := range c.commandArgs {
+		if strings.HasPrefix(arg, "--mcp-config=") {
+			c.commandArgs[i] = "--mcp-config=" + string(config)
+		}
+		if arg == crewmateInstructions {
+			c.commandArgs[i] = strings.Replace(crewmateInstructions, "You cannot act in the world yet; say so if asked. ", "", 1) + " In angel mode, you may run explorer routines to help or investigate; pause the explorer first; resume when done; tell the player what you did."
+		}
+	}
+	return c, nil
+}
+func runAngelCrewmate(ctx context.Context, mailbox, state, notes string) error {
+	claude, err := newAngelCrewmateClaude(mailbox, state, notes)
+	if err != nil {
+		return err
+	}
+	captainClaude, err := newAngelCrewmateClaude(mailbox, state, notes)
+	if err != nil {
+		return err
+	}
+	captainClaude.statePath = filepath.Join(state, "crewmate", "claude-session-id-captain")
+	tail := &jsonlTail{path: filepath.Join(mailbox, "say.jsonl")}
+	missing := false
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		st, err := os.Stat(mailbox)
+		if err != nil || !st.IsDir() {
+			if !missing {
+				log.Printf("crewmate mailbox unavailable; retrying")
+				missing = true
+				tail = &jsonlTail{path: filepath.Join(mailbox, "say.jsonl")}
+			}
+			if crewmatePause(ctx, crewmateRetry) != nil {
+				return nil
+			}
+			continue
+		}
+		missing = false
+		lines, err := tail.poll()
+		if err != nil {
+			log.Printf("crewmate mailbox read failed")
+		} else {
+			for _, line := range lines {
+				var say crewmateSay
+				if json.Unmarshal(line, &say) != nil || say.V != 1 || say.ID == "" || len(say.ID) > 128 || strings.ContainsAny(say.ID, "\r\n") || strings.TrimSpace(say.Text) == "" || len(say.Text) > 2000 {
+					continue
+				}
+				selected := claude
+				if say.From == "captain" {
+					selected = captainClaude
+				}
+				if err := handleCrewmateSay(ctx, mailbox, selected, say, log.Printf); err != nil {
+					log.Printf("crewmate reply write failed")
+				}
+			}
+		}
+		if crewmatePause(ctx, crewmatePollInterval) != nil {
+			return nil
+		}
+	}
 }

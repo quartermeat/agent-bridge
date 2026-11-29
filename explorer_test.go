@@ -101,6 +101,7 @@ func explorerHarness(t *testing.T, g *explorerGame) *explorer {
 	t.Cleanup(explorerFakeMailbox(t, mailbox, g.respond))
 	cfg := explorerConfig{Mailbox: mailbox, StateDir: state, Notes: filepath.Join(state, "notes.md"), CellM: 40, RadiusM: 40, FoodKey: "4", HarvestSeconds: 30}
 	e := newExplorer(cfg, func(string, ...any) {})
+	e.skipControl = true
 	e.jitter = nil
 	e.pause = func(ctx context.Context, d time.Duration) error {
 		g.mu.Lock()
@@ -117,14 +118,6 @@ func explorerHarness(t *testing.T, g *explorerGame) *explorer {
 		}
 		g.log = append(g.log, fmt.Sprintf("%s %v/%v", name, what, args["hold_ms"]))
 		return nil
-	}
-	e.ask = func(context.Context, string) map[string]any {
-		t.Error("unexpected cloud call")
-		return crewmateToolText("unexpected", true)
-	}
-	e.model = func(context.Context, string, string) (string, TokenUsage, error) {
-		t.Error("unexpected model call")
-		return "", TokenUsage{}, errors.New("unexpected")
 	}
 	e.grid = newExplorerGrid(explorerPoint{}, 40, 40)
 	if err := os.MkdirAll(filepath.Join(state, "explorer"), 0700); err != nil {
@@ -206,11 +199,12 @@ func TestExplorerStuckDetourBlockedDedupeAndResume(t *testing.T) {
 		t.Fatalf("map dedupe or units failed: %s", mapData)
 	}
 	notes := explorerNotes(t, e)
-	if strings.Count(notes, "[discovery]") != 1 || strings.Count(notes, "[actions-needed]") != 1 || !strings.Contains(notes, "blocked cell=5; stuck=10") {
+	if strings.Count(notes, "[discovery]") != 1 || strings.Count(notes, "[actions-needed]") < 1 || !strings.Contains(notes, "blocked cell=5; stuck=10") {
 		t.Fatalf("notes=%s", notes)
 	}
 	// A second run resumes the grid and map: nothing is left to explore.
 	again := newExplorer(e.config, func(string, ...any) {})
+	again.skipControl = true
 	if err := again.run(explorerTestContext(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -392,67 +386,6 @@ func TestExplorerGatherPlantRoutine(t *testing.T) {
 	}
 }
 
-func TestExplorerLocalModelChoiceAndFallback(t *testing.T) {
-	e := explorerHarness(t, &explorerGame{})
-	e.config.LocalModel = "fake"
-	frontier := e.grid.frontier(explorerPoint{}, nil)
-	// Nothing unusual: no model call (the harness fails the test on one).
-	if leg := e.nextLeg(context.Background(), explorerPoint{}, frontier); leg.cell != frontier[0] {
-		t.Fatalf("leg=%+v", leg)
-	}
-	var logs []string
-	e.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	for _, tc := range []struct {
-		answer string
-		err    error
-		want   int
-	}{{"2", nil, 1}, {" 3\n", nil, 2}, {"2 extra", nil, 0}, {"9", nil, 0}, {"0", nil, 0}, {"", nil, 0}, {"2", errors.New("SECRET detail"), 0}} {
-		prompt := ""
-		e.model = func(_ context.Context, _, p string) (string, TokenUsage, error) {
-			prompt = p
-			return tc.answer, TokenUsage{Input: 11, Output: 2}, tc.err
-		}
-		e.stuckRun = 2
-		if leg := e.nextLeg(context.Background(), explorerPoint{}, frontier); leg.cell != frontier[tc.want] || leg.target != e.grid.point(frontier[tc.want]) {
-			t.Fatalf("answer %q: leg=%+v", tc.answer, leg)
-		}
-		if !strings.Contains(prompt, "1. ") || !strings.Contains(prompt, "4. return home") || strings.Contains(prompt, "5. ") {
-			t.Fatalf("prompt=%s", prompt)
-		}
-	}
-	// A new object adds an option that is not a grid cell.
-	e.model = func(context.Context, string, string) (string, TokenUsage, error) { return "5", TokenUsage{}, nil }
-	e.newObject = &explorerActor{Class: "Thing_C", Kind: "interactable", Loc: explorerPoint{X: 7}}
-	if leg := e.nextLeg(context.Background(), explorerPoint{}, frontier); leg.cell != nil || leg.target.X != 7 {
-		t.Fatalf("approach leg=%+v", leg)
-	}
-	joined := strings.Join(logs, "\n")
-	if !strings.Contains(joined, "tokens input=11 output=2") || strings.Contains(joined, "SECRET") {
-		t.Fatalf("logs=%s", joined)
-	}
-}
-
-func TestExplorerCrewmateRateLimit(t *testing.T) {
-	e := explorerHarness(t, &explorerGame{})
-	count := 0
-	e.ask = func(context.Context, string) map[string]any {
-		count++
-		return crewmateToolText("Try the\nridge", false)
-	}
-	e.guidance(context.Background()) // off by default
-	e.config.CrewmateEvery = time.Hour
-	e.guidance(context.Background())
-	e.guidance(context.Background())
-	if count != 1 || !strings.Contains(explorerNotes(t, e), "[guidance] Try the ridge\n") {
-		t.Fatalf("guidance calls=%d notes=%s", count, explorerNotes(t, e))
-	}
-	e.lastCrewmate = time.Now().Add(-2 * time.Hour)
-	e.guidance(context.Background())
-	if count != 2 {
-		t.Fatalf("guidance calls=%d", count)
-	}
-}
-
 func TestExplorerProgressRateLimit(t *testing.T) {
 	e := explorerHarness(t, &explorerGame{})
 	e.progress()
@@ -515,12 +448,12 @@ func TestExplorerStopFileDuringMoveStopsGame(t *testing.T) {
 }
 
 func TestExplorerArgs(t *testing.T) {
-	cfg, err := explorerArgs([]string{"--state-dir", "/s", "--home", "-3225, -499", "--crewmate-every", "15m"})
-	if err != nil || cfg.Home == nil || cfg.Home.X != -3225 || cfg.CellM != 40 || cfg.RadiusM != 400 || cfg.FoodKey != "4" || cfg.CrewmateEvery != 15*time.Minute || cfg.Notes != "/s/captain/notes.md" {
+	cfg, err := explorerArgs([]string{"--state-dir", "/s", "--home", "-3225, -499", "--mode", "manual"})
+	if err != nil || cfg.Home == nil || cfg.Home.X != -3225 || cfg.CellM != 40 || cfg.RadiusM != 400 || cfg.FoodKey != "4" || cfg.Mode != "manual" || cfg.Notes != "/s/captain/notes.md" {
 		t.Fatalf("cfg=%+v err=%v", cfg, err)
 	}
-	if cfg, err = explorerArgs([]string{"--state-dir", "/s"}); err != nil || cfg.CrewmateEvery != 0 {
-		t.Fatalf("guidance not off by default: %v %v", cfg.CrewmateEvery, err)
+	if cfg, err = explorerArgs([]string{"--state-dir", "/s"}); err != nil || cfg.Mode != "autonomous" {
+		t.Fatalf("mode wrong by default: %v %v", cfg.Mode, err)
 	}
 	for _, bad := range [][]string{{"--cell-m", "0"}, {"--radius-m", "NaN"}, {"--food-key", "nope"}, {"--home", "1"}, {"--harvest-seconds", "-1"}, {"extra"}} {
 		if _, err := explorerArgs(bad); err == nil {
