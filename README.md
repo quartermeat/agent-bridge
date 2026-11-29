@@ -93,6 +93,20 @@ By default Claude sees read-only game and explorer monitoring tools: `game_state
 
 Start `agent-bridge crewmate --angel` to enable `explorer_pause`, `explorer_resume`, `explorer_run_routine`, `explorer_set_mode`, and `explorer_list_routines`. Angel mode tells the crewmate to pause the explorer before acting, resume afterward, and tell the player what it did. Routine commands are recorded with `by: "crewmate"`. The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it under `~/.config/systemd/user/`, reload systemd, and enable it when you want the channel available after login. Check it with `systemctl --user status agent-bridge-crewmate.service` and `journalctl --user -u agent-bridge-crewmate.service`.
 
+**Watch mode.** `agent-bridge crewmate --angel --watch [--watch-every 5m]` monitors the explorer locally and starts a Claude turn only on a trigger. It follows new lines in `<state>/explorer/routines.jsonl` and the notes file (old entries are skipped) and, every 30 s, reads explorer status from the control socket and the mailbox `state.json`.
+
+| Trigger | Fires when |
+|---|---|
+| `routine_failing` | A routine has failed 3 runs in a row. Other routines may run in between; its own success resets the count. |
+| `no_progress` | No new cell has been visited for 5 min while the explorer is autonomous and not paused. Unavailable status restarts the timer. |
+| `death` | `recover_from_death` is logged, a `[death]` note is written, or a `state.json` under 10 s old reports `dead` (the mod may also report this in menus). |
+| `exit_lander_failed` | `exit_lander` fails. |
+| `input_resumed` | The input lock is cleared. |
+
+The same trigger fires at most once per 15 min (`routine_failing` is counted per routine), and watch turns start at most once per `--watch-every`. A trigger refused by that limit, or while another watch turn is waiting, is dropped. A condition that continues, such as a stall or death, can fire later, but a one-time event such as `input_resumed` is not replayed. While input is locked, no watch turns start. Routine refusals caused by the lock are not counted as failures.
+
+Watch turns wait in the same serial queue as player messages and use their own Claude session (`crewmate/claude-session-id-watch`). The prompt holds the trigger, the last 15 routine results without evidence, explorer status, and the death monitor's vitals. The crewmate either bumps the explorer or records an `actions-needed` note with `watch_note`, a tool only watch turns have. Its final text appears in chat with a `[watch] ` prefix. Failed watch turns are only logged. Without `--angel`, `--watch` turns have no operator tools: they can only read, note and chat. The journal records trigger names and fixed failure labels, never model text.
+
 ## Captain (StarRupture autoplay)
 
 `agent-bridge captain` runs a Claude session that observes and plays StarRupture. Use `--goal TEXT`, `--goal-file PATH` (re-read each turn, falling back to `--goal`), `--turns N` (0 means unlimited), `--mailbox DIR`, `--notes PATH`, `--interval DURATION` (default 5s), and `--state-dir DIR`. It stops at the turn limit, on SIGTERM, or when `captain.stop` appears in the mailbox. Each turn's final log line appears in game chat as `[captain]`. A usage limit stops the loop.

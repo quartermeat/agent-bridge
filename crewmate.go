@@ -115,11 +115,13 @@ func crewmateCommand(args []string) error {
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
 	stateDir := f.String("state-dir", "", "Bridge state directory")
 	notes := f.String("notes", "", "Shared Captain notes file")
+	watch := f.Bool("watch", false, "Watch the explorer and start turns on triggers")
+	watchEvery := f.Duration("watch-every", crewmateWatchEvery, "Shortest time between watch turns")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if f.NArg() != 0 {
-		return errors.New("usage: agent-bridge crewmate [--mailbox DIR] [--state-dir DIR] [--notes PATH]")
+	if f.NArg() != 0 || *watchEvery <= 0 {
+		return errors.New("usage: agent-bridge crewmate [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--watch [--watch-every 5m]]")
 	}
 	if *mailbox == "" {
 		var err error
@@ -138,7 +140,14 @@ func crewmateCommand(args []string) error {
 	if *notes == "" {
 		*notes = defaultCaptainNotes(*stateDir)
 	}
-	return runCrewmate(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf, *notes)
+	if !*watch {
+		return runCrewmate(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf, *notes)
+	}
+	watcher, err := newCrewmateWatcher(*mailbox, *stateDir, *notes, false, *watchEvery, log.Printf)
+	if err != nil {
+		return err
+	}
+	return runCrewmateWatching(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf, watcher, *notes)
 }
 
 func newCrewmateClaude(mailbox, stateDir string, notesPath ...string) (*voiceClaude, error) {
@@ -173,6 +182,11 @@ func crewmateMCPConfig(self, mailbox, notes string) string {
 }
 
 func runCrewmate(ctx context.Context, mailbox, stateDir string, interval time.Duration, logf func(string, ...any), notesPath ...string) error {
+	return runCrewmateWatching(ctx, mailbox, stateDir, interval, logf, nil, notesPath...)
+}
+
+// runCrewmateWatching is runCrewmate with an optional explorer watcher.
+func runCrewmateWatching(ctx context.Context, mailbox, stateDir string, interval time.Duration, logf func(string, ...any), watcher *crewmateWatcher, notesPath ...string) error {
 	claude, err := newCrewmateClaude(mailbox, stateDir, notesPath...)
 	if err != nil {
 		return err
@@ -182,6 +196,21 @@ func runCrewmate(ctx context.Context, mailbox, stateDir string, interval time.Du
 		return err
 	}
 	captainClaude.statePath = filepath.Join(stateDir, "crewmate", "claude-session-id-captain")
+	return serveCrewmateSays(ctx, mailbox, claude, captainClaude, interval, logf, watcher)
+}
+
+// serveCrewmateSays is the crewmate's serial queue: player and captain says, and
+// the watcher's turns between them.
+func serveCrewmateSays(ctx context.Context, mailbox string, claude, captainClaude *voiceClaude, interval time.Duration, logf func(string, ...any), watcher *crewmateWatcher) error {
+	if watcher != nil {
+		watchCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			watcher.run(watchCtx, interval)
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	tail := &jsonlTail{path: filepath.Join(mailbox, "say.jsonl")}
 	missing := false
 	for {
@@ -222,6 +251,9 @@ func runCrewmate(ctx context.Context, mailbox, stateDir string, interval time.Du
 					logf("crewmate reply write failed")
 				}
 			}
+		}
+		if watcher != nil {
+			watcher.drain(ctx)
 		}
 		if err := crewmatePause(ctx, interval); err != nil {
 			return nil
