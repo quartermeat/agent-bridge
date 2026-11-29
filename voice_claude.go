@@ -27,6 +27,9 @@ type voiceClaude struct {
 	sessionID string
 	loaded    bool
 	timeout   time.Duration
+	// commandArgs, when set, supplies a channel-specific tool policy while
+	// retaining the voice runner's session and process handling.
+	commandArgs []string
 }
 
 const (
@@ -137,6 +140,13 @@ func validVoiceSessionID(id string) bool {
 }
 
 func (c *voiceClaude) args(session string) []string {
+	if c.commandArgs != nil {
+		args := append([]string(nil), c.commandArgs...)
+		if session != "" {
+			args = append(args, "--resume", session)
+		}
+		return args
+	}
 	if c.access == voiceAccessWork {
 		// No --tools restriction: the full tool set is available, but only reads are
 		// pre-allowed; every other call reaches the spoken-approval prompt tool.

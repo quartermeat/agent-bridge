@@ -84,6 +84,20 @@ Voice transcript:
 
 The optional user daemon is `packaging/agent-bridge-voice.service`. Install it under `~/.config/systemd/user/`, then run `systemctl --user daemon-reload` and `systemctl --user enable --now agent-bridge-voice.service` to start listening and keep it available after login. Run `systemctl --user disable --now agent-bridge-voice.service` to stop listening and disable startup. Its packaged source is the Starship analog microphone and its wake phrase is **hey agent**; edit the unit's `ExecStart` for another source or phrase. Check `systemctl --user status agent-bridge-voice.service` and `journalctl --user -u agent-bridge-voice.service` when diagnosing it.
 
+## Crewmate channel (StarRupture)
+
+`agent-bridge crewmate` connects the StarRupture UE4SS Crewmate mod's file mailbox to a separate Claude Code session. The default mailbox is `~/.steam/debian-installation/steamapps/common/StarRupture/StarRupture/Binaries/Win64/ue4ss/Mods/Crewmate/mailbox/`; `--mailbox DIR` overrides it. The bridge waits if the game or mailbox is absent. It begins at the end of `say.jsonl`, so old utterances are not replayed. Each new `crew <text>` console line receives a `thinking…` status and then a reply or fixed error in `reply.jsonl`.
+
+Claude sees only the read-only `crewmate` MCP tools: `game_state`, `player_state`, `inventory`, `drone_state`, `nearby`, `find`, `inspect`, and `snapshot`. The first seven send allowlisted requests to the game and wait up to five seconds; `snapshot` reads the latest cached `state.json`, reports its age and the mod version from `hello.json`. Built-in file, shell, and web tools are disabled. The Claude session ID is stored privately at `~/.local/state/agent-bridge/crewmate/claude-session-id` (override the state root with `--state-dir DIR`). The journal records turn events and fixed failure labels without player or reply text.
+
+The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it under `~/.config/systemd/user/`, reload systemd, and enable it when you want the channel available after login. Check it with `systemctl --user status agent-bridge-crewmate.service` and `journalctl --user -u agent-bridge-crewmate.service`.
+
+## Captain (StarRupture autoplay)
+
+`agent-bridge captain` runs a Claude session that observes and plays StarRupture. Use `--goal TEXT`, `--turns N` (0 means unlimited), `--mailbox DIR`, `--notes PATH`, `--interval DURATION` (default 5s), and `--state-dir DIR`. It stops at the turn limit, on SIGTERM, or when `captain.stop` appears in the mailbox. Each turn's final log line appears in game chat as `[captain]`. A usage limit stops the loop.
+
+Captain sees only its MCP tools: the crewmate read tools, bounded game actions (`move`, `move_to`, `turn`, `look_at`, `jump`, `stop`, `action_status`), a game-window screenshot, guarded key/mouse input, `ask_crewmate`, and `note`. Crewmate answers Captain questions through its own Claude session, separate from the human conversation. Captain notes default to `~/.local/state/agent-bridge/captain/notes.md`; the Captain session ID lives beside them. The optional `packaging/agent-bridge-captain.service` unit is not enabled by default.
+
 ## Always-up apps
 
 The four user units are `agent-bridge-monitor` (fresh snapshots), `agent-bridge-launcher` (launch dispatcher), `agent-bridge-viewer` (XFCE terminal window), and `agent-bridge-local-model` (pinned EPM dispatcher model). Install the binary and units, then enable them:

@@ -88,7 +88,7 @@ func runAs(executable string, args []string) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|telegram|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log")
+		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|telegram|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain")
 	}
 	switch args[0] {
 	case "start":
@@ -144,6 +144,15 @@ func run(args []string) error {
 		return voiceCommand(args[1:])
 	case "voice-log":
 		return voiceLogCommand(args[1:])
+	case "crewmate":
+		return crewmateCommand(args[1:])
+	case "crewmate-mcp":
+		// Hidden: launched by Claude Code for read-only StarRupture tools.
+		return crewmateMCPCommand(args[1:])
+	case "captain":
+		return captainCommand(args[1:])
+	case "captain-mcp":
+		return captainMCPCommand(args[1:])
 	case "voice-approval-mcp":
 		// Hidden: launched by Claude Code as the voice permission-prompt tool.
 		return voiceApprovalMCPCommand(args[1:])
