@@ -53,9 +53,9 @@ func captainCommand(args []string) error {
 	return runCaptain(ctx, *mailbox, *stateDir, *notes, *goal, *turns, *interval, log.Printf)
 }
 
-func captainMCPConfig(self, mailbox, notes string) string {
+func captainMCPConfig(self, mailbox, notes, stateDir string) string {
 	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"captain": map[string]any{
-		"type": "stdio", "command": self, "args": []string{"captain-mcp", "--mailbox", mailbox, "--notes", notes},
+		"type": "stdio", "command": self, "args": []string{"captain-mcp", "--mailbox", mailbox, "--notes", notes, "--state-dir", stateDir},
 	}}})
 	return string(b)
 }
@@ -69,13 +69,15 @@ func newCaptainClaude(mailbox, stateDir, notes string) (*voiceClaude, error) {
 	c.stateErr = nil
 	c.statePath = filepath.Join(stateDir, "captain", "claude-session-id")
 	c.timeout = 6 * time.Minute
-	c.commandArgs = []string{"-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config=" + captainMCPConfig(self, mailbox, notes), "--tools=", "--allowed-tools=mcp__captain__*", "--permission-mode", "dontAsk", "--append-system-prompt", captainInstructions}
+	c.commandArgs = []string{"-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config=" + captainMCPConfig(self, mailbox, notes, stateDir), "--tools=", "--allowed-tools=mcp__captain__*", "--permission-mode", "dontAsk", "--append-system-prompt", captainInstructions}
 	return c, nil
 }
 
 func runCaptain(ctx context.Context, mailbox, stateDir, notes, goal string, maxTurns int, interval time.Duration, logf func(string, ...any)) error {
+	defer captainStreamEmit(stateDir, captainStreamTurn(stateDir), "stop", "Captain stopped")
 	claude, err := newCaptainClaude(mailbox, stateDir, notes)
 	if err != nil {
+		captainStreamEmit(stateDir, 0, "error", err.Error())
 		return err
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -108,14 +110,18 @@ func runCaptain(ctx context.Context, mailbox, stateDir, notes, goal string, maxT
 			logf("captain stop file found")
 			return nil
 		} else if !errors.Is(err, os.ErrNotExist) {
+			captainStreamEmit(stateDir, turn, "error", err.Error())
 			return err
 		}
 		turnStart := time.Now()
+		captainStreamSetTurn(stateDir, turn)
+		captainStreamEmit(stateDir, turn, "turn_start", "Turn started")
 		prompt := fmt.Sprintf("Turn %d. Standing goal: %s. Elapsed time: %s. Observe, decide, act, then end the turn with one short log line.", turn, goal, time.Since(started).Round(time.Second))
 		logf("captain turn %d start", turn)
 		final, err := claude.Reply(ctx, prompt)
 		if err != nil {
 			label := crewmateFailureLabel(err)
+			captainStreamEmit(stateDir, turn, "error", label)
 			logf("captain turn %d failed: %s", turn, label)
 			if label == "agent usage limit reached" {
 				logf("captain stopped: agent usage limit reached")
@@ -131,8 +137,10 @@ func runCaptain(ctx context.Context, mailbox, stateDir, notes, goal string, maxT
 			}
 			if line != "" {
 				if err := crewmateAppend(filepath.Join(mailbox, "reply.jsonl"), map[string]any{"v": 1, "kind": "captain", "text": line}); err != nil {
+					captainStreamEmit(stateDir, turn, "error", err.Error())
 					return err
 				}
+				captainStreamEmit(stateDir, turn, "log", line)
 			}
 			logf("captain turn %d complete", turn)
 		}

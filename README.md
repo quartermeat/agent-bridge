@@ -98,6 +98,12 @@ The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it 
 
 Captain sees only its MCP tools: the crewmate read tools, bounded game actions (`move`, `move_to`, `turn`, `look_at`, `jump`, `stop`, `action_status`), a game-window screenshot, guarded key/mouse input, `ask_crewmate`, and `note`. Crewmate answers Captain questions through its own Claude session, separate from the human conversation. Captain notes default to `~/.local/state/agent-bridge/captain/notes.md`; the Captain session ID lives beside them. The optional `packaging/agent-bridge-captain.service` unit is not enabled by default.
 
+## Streaming Captain
+
+Run `agent-bridge captain` and, in another terminal, `agent-bridge captain-overlay --addr 127.0.0.1:8095`. If Captain uses `--state-dir DIR`, give the same option to the overlay. Captain writes `captain/stream.jsonl` under that state directory; the overlay reads it locally. `http://127.0.0.1:8095/healthz` reports feed status.
+
+In OBS, add a **Window Capture (Xcomposite)** source for the `StarRupture` window. Above it, add a **Browser Source** with URL `http://127.0.0.1:8095/`, width 1920, height 1080, and a transparent background. The overlay shows Captain's final chat log line, tool activity, turn count, and elapsed time. Interim Claude thoughts are not available in the current Captain JSON response. Going live, including the stream key and Twitch or YouTube connection, is the user's step.
+
 ## Always-up apps
 
 The four user units are `agent-bridge-monitor` (fresh snapshots), `agent-bridge-launcher` (launch dispatcher), `agent-bridge-viewer` (XFCE terminal window), and `agent-bridge-local-model` (pinned EPM dispatcher model). Install the binary and units, then enable them:

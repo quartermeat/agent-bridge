@@ -48,17 +48,24 @@ func captainMCPCommand(args []string) error {
 	f := flag.NewFlagSet("captain-mcp", flag.ContinueOnError)
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
 	notes := f.String("notes", "", "Captain notes file")
+	stateDir := f.String("state-dir", "", "Bridge state directory")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 || *mailbox == "" || *notes == "" {
-		return errors.New("usage: agent-bridge captain-mcp --mailbox DIR --notes PATH")
+		return errors.New("usage: agent-bridge captain-mcp --mailbox DIR --notes PATH --state-dir DIR")
 	}
-	return serveCaptainMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, realCaptainCommand)
+	if *stateDir == "" {
+		return errors.New("captain-mcp needs --state-dir")
+	}
+	return serveCaptainMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, realCaptainCommand, *stateDir)
 }
 
-func serveCaptainMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes string, runner captainCommandRunner) error {
+func serveCaptainMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes string, runner captainCommandRunner, stateDirs ...string) error {
 	return serveMailboxMCP(ctx, in, out, mailbox, "captain", captainTools, func(ctx context.Context, name string, raw json.RawMessage) map[string]any {
+		if len(stateDirs) > 0 && stateDirs[0] != "" {
+			captainStreamEmit(stateDirs[0], captainStreamTurn(stateDirs[0]), "tool", captainToolSummary(name, raw))
+		}
 		return captainCall(ctx, mailbox, notes, runner, name, raw)
 	})
 }

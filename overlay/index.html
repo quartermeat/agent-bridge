@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Captain stream overlay</title>
+<style>
+  :root { color-scheme: dark; font-family: Inter, system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; color: #f5f9ff; }
+  #label { position: absolute; top: 36px; right: 42px; padding: 13px 20px; border: 1px solid #65d9ff; border-radius: 10px; background: #071522d9; font-size: 23px; font-weight: 800; letter-spacing: .13em; box-shadow: 0 6px 28px #0009; }
+  #meta { display: block; margin-top: 5px; font-size: 14px; font-weight: 500; letter-spacing: .05em; color: #a9c5d5; }
+  #activity { position: absolute; right: 42px; bottom: 148px; width: min(430px, 30vw); max-height: 510px; display: flex; flex-direction: column; gap: 7px; overflow: hidden; }
+  .item { border-left: 3px solid #5bd6fc; border-radius: 4px; padding: 9px 12px; background: #071522d9; font-size: 17px; line-height: 1.35; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; box-shadow: 0 4px 16px #0008; }
+  .thought { border-color: #fac577; } .error { border-color: #fc7777; }
+  .kind { color: #91cde1; font-size: 12px; text-transform: uppercase; letter-spacing: .12em; margin-right: 9px; }
+  #ticker { position: absolute; left: 42px; right: 42px; bottom: 32px; min-height: 86px; display: flex; align-items: center; gap: 22px; border-left: 5px solid #65d9ff; border-radius: 8px; padding: 17px 25px; background: #071522e8; box-shadow: 0 5px 30px #000a; }
+  #ticker b { flex: none; color: #65d9ff; font-size: 17px; letter-spacing: .1em; }
+  #log { font-size: 27px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+  <div id="label">CAPTAIN (AI)<span id="meta">Turn 0 · 00:00</span></div>
+  <div id="activity" aria-label="Recent Captain activity"></div>
+  <div id="ticker"><b>CAPTAIN LOG</b><span id="log">Waiting for Captain…</span></div>
+<script>
+(() => {
+  const activity = document.getElementById('activity');
+  const log = document.getElementById('log');
+  const meta = document.getElementById('meta');
+  let turn = 0, started = null;
+  const recent = [];
+  const clip = (value, limit) => { const text = String(value ?? ''); return text.length > limit ? text.slice(0, limit - 1) + '…' : text; };
+  function render() {
+    const elapsed = started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0;
+    const hh = Math.floor(elapsed / 3600), mm = Math.floor((elapsed % 3600) / 60), ss = elapsed % 60;
+    meta.textContent = `Turn ${turn} · ${hh ? String(hh).padStart(2,'0') + ':' : ''}${String(mm).padStart(2,'0')}:${String(ss).padStart(2,'0')}`;
+  }
+  setInterval(render, 1000);
+  const source = new EventSource('/events');
+  source.onmessage = ({data}) => {
+    let event; try { event = JSON.parse(data); } catch { return; }
+    if (event.turn > turn) turn = event.turn;
+    if (event.kind === 'turn_start' && !started) started = Date.parse(event.ts) || Date.now();
+    if (event.kind === 'log') log.textContent = clip(event.text, 180);
+    if (['tool','thought','error'].includes(event.kind)) {
+      recent.push(event); if (recent.length > 8) recent.shift();
+      activity.replaceChildren(...recent.map(e => {
+        const row = document.createElement('div'); row.className = `item ${e.kind}`;
+        const kind = document.createElement('span'); kind.className = 'kind'; kind.textContent = e.kind;
+        row.append(kind, document.createTextNode(clip(e.text, 90)));
+        return row;
+      }));
+    }
+    render();
+  };
+})();
+</script>
+</body>
+</html>
