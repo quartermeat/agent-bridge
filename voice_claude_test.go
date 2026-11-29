@@ -26,6 +26,7 @@ func fakeClaude(t *testing.T, mode string) (logDir, stateDir string) {
 n=$(ls "$FAKE_CLAUDE_LOG" | grep -c '^args' )
 n=$((n+1))
 printf '%s\n' "$@" > "$FAKE_CLAUDE_LOG/args$n"
+pwd > "$FAKE_CLAUDE_LOG/cwd$n"
 cat > "$FAKE_CLAUDE_LOG/stdin$n"
 case "$FAKE_CLAUDE_MODE" in
 usage) echo '{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached for secret","session_id":"s"}'; exit 1;;

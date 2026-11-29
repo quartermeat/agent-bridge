@@ -75,6 +75,9 @@ func TestCrewmateSayFlowAndClaudePolicy(t *testing.T) {
 		}
 	}
 	args := readLog(t, logDir, "args1")
+	if got := strings.TrimSpace(readLog(t, logDir, "cwd1")); got != filepath.Join(stateDir, "crewmate") {
+		t.Fatalf("runner cwd %q", got)
+	}
 	for _, want := range []string{"--tools=\n", "--allowed-tools=mcp__crewmate__*\n", "--strict-mcp-config\n", "--permission-mode\ndontAsk\n"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing %q in %q", want, args)
@@ -236,10 +239,10 @@ func TestCrewmateMCPListAndCall(t *testing.T) {
 		}
 	}
 	tools := list["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 8 {
+	if len(tools) != 12 {
 		t.Fatalf("tools %d", len(tools))
 	}
-	for i, want := range []string{"game_state", "player_state", "inventory", "drone_state", "nearby", "find", "inspect", "snapshot"} {
+	for i, want := range []string{"game_state", "player_state", "inventory", "containers", "quests", "bindings", "drone_state", "nearby", "find", "inspect", "snapshot", "game_notes"} {
 		if got := tools[i].(map[string]any)["name"]; got != want {
 			t.Fatalf("tool %d: %v", i, got)
 		}
