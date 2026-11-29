@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -447,6 +449,433 @@ func TestHarnessTurnDiagnostics(t *testing.T) {
 				if info.Mode().Perm() != want {
 					t.Fatalf("%s mode %v", p, info.Mode().Perm())
 				}
+			}
+		})
+	}
+}
+
+const eventSentinel = "SENTINEL-8c1f"
+
+func readHarnessEvents(t *testing.T, state string) ([]harnessEvent, string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(state, "carl", "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{"v": true, "time": true, "event": true, "session": true, "turn": true, "mode": true, "role": true, "request": true, "call": true, "tool": true, "wait_ms": true, "elapsed_ms": true, "usage": true, "outcome": true, "error_category": true}
+	var events []harnessEvent
+	for _, line := range bytes.Split(bytes.TrimSuffix(b, []byte{'\n'}), []byte{'\n'}) {
+		var fields map[string]any
+		if err := json.Unmarshal(line, &fields); err != nil {
+			t.Fatalf("invalid line %q: %v", line, err)
+		}
+		for key := range fields {
+			if !allowed[key] {
+				t.Fatalf("unexpected field %q", key)
+			}
+		}
+		var e harnessEvent
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, e)
+	}
+	return events, string(b)
+}
+
+// describeEvents also checks that every event of a turn shares its IDs.
+func describeEvents(t *testing.T, events []harnessEvent, session string) []string {
+	t.Helper()
+	var out []string
+	for _, e := range events {
+		if e.Version != 1 || e.Session != session || e.Turn == "" || e.Turn != events[0].Turn || e.Time.IsZero() {
+			t.Fatalf("correlation: %+v", e)
+		}
+		if strings.HasSuffix(e.Event, "_end") && e.ElapsedMS == nil {
+			t.Fatalf("no elapsed time: %+v", e)
+		}
+		parts := []string{e.Event}
+		if e.Request > 0 {
+			parts = append(parts, fmt.Sprintf("r%d", e.Request))
+		}
+		if e.Call > 0 {
+			parts = append(parts, fmt.Sprintf("c%d", e.Call))
+		}
+		for _, v := range []string{e.Tool, e.Outcome, e.ErrorCategory} {
+			if v != "" {
+				parts = append(parts, v)
+			}
+		}
+		out = append(out, strings.Join(parts, " "))
+	}
+	return out
+}
+
+func TestHarnessEventSequences(t *testing.T) {
+	toolReply := func(name, args string) string {
+		return `{"message":{"role":"assistant","thinking":"` + eventSentinel + `","tool_calls":[{"function":{"name":"` + name + `","arguments":` + args + `}}]},"done":true,"prompt_eval_count":3,"eval_count":2}`
+	}
+	final := `{"message":{"role":"assistant","content":"` + eventSentinel + `"},"done":true,"prompt_eval_count":4,"eval_count":1}`
+	okModel := func(n int) []string {
+		return []string{fmt.Sprintf("model_start r%d", n), fmt.Sprintf("model_end r%d completed", n)}
+	}
+	join := func(groups ...[]string) []string {
+		var out []string
+		for _, g := range groups {
+			out = append(out, g...)
+		}
+		return out
+	}
+	start := []string{"turn_start"}
+	for _, tc := range []struct {
+		name    string
+		replies []string
+		status  int
+		fail    error
+		block   bool
+		want    []string
+	}{
+		{name: "success", replies: []string{final}, want: join(start, okModel(1), []string{"turn_end completed"})},
+		{name: "tool calls", replies: []string{
+			toolReply("read_file", `{"path":"`+eventSentinel+`"}`),
+			toolReply(eventSentinel, `{}`),
+			toolReply("list_files", `{"path":"."}`),
+			toolReply("list_files", `{"path":"."}`),
+			final,
+		}, want: join(start,
+			okModel(1), []string{"tool_start r1 c1 read_file", "tool_end r1 c1 read_file error tool_failure"},
+			okModel(2), []string{"tool_start r2 c2 unknown", "tool_end r2 c2 unknown error tool_failure"},
+			okModel(3), []string{"tool_start r3 c3 list_files", "tool_end r3 c3 list_files ok"},
+			okModel(4), []string{"tool_start r4 c4 list_files", "tool_end r4 c4 list_files repeated"},
+			okModel(5), []string{"turn_end completed tool_failure"})},
+		{name: "repeated call guard", replies: []string{
+			toolReply("list_files", `{"path":"."}`),
+			toolReply("list_files", `{"path":"."}`),
+			toolReply("list_files", `{"path":"."}`),
+			final,
+		}, want: join(start,
+			okModel(1), []string{"tool_start r1 c1 list_files", "tool_end r1 c1 list_files ok"},
+			okModel(2), []string{"tool_start r2 c2 list_files", "tool_end r2 c2 list_files repeated"},
+			okModel(3), []string{"tool_start r3 c3 list_files", "tool_end r3 c3 list_files repeated", "loop_guard repeated_calls"},
+			okModel(4), []string{"turn_end completed"})},
+		{name: "stream error", replies: []string{`{"error":"` + eventSentinel + `"}`}, want: join(start, []string{"model_start r1", "model_end r1 failed stream_error", "turn_end failed model_failure"})},
+		{name: "transport error", fail: errors.New(eventSentinel), want: join(start, []string{"model_start r1", "model_end r1 failed transport", "turn_end failed model_failure"})},
+		{name: "http error", status: 500, replies: []string{eventSentinel}, want: join(start, []string{"model_start r1", "model_end r1 failed http_error", "turn_end failed model_failure"})},
+		{name: "model missing", status: 404, replies: []string{eventSentinel}, want: join(start, []string{"model_start r1", "model_end r1 failed model_missing", "turn_end failed model_failure"})},
+		{name: "truncated stream", replies: []string{`{"message":{"role":"assistant","content":"partial"}}`}, want: join(start, []string{"model_start r1", "model_end r1 incomplete incomplete_stream", "turn_end completed"})},
+		{name: "cancelled model", block: true, want: join(start, []string{"model_start r1", "model_end r1 cancelled cancellation", "turn_end cancelled cancellation"})},
+		{name: "cancelled tool", replies: []string{toolReply("run_command", `{"command":"sleep 10 # `+eventSentinel+`"}`)}, want: join(start, okModel(1), []string{"tool_start r1 c1 run_command", "tool_end r1 c1 run_command cancelled cancellation", "turn_end cancelled cancellation"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			n := 0
+			fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+				if tc.fail != nil {
+					return nil, tc.fail
+				}
+				if tc.block {
+					go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+					return &http.Response{StatusCode: 200, Body: contextBlockingReader{r.Context()}, Header: make(http.Header)}, nil
+				}
+				resp := harnessResponse(tc.replies[n])
+				n++
+				if tc.status != 0 {
+					resp.StatusCode = tc.status
+				}
+				return resp, nil
+			})
+			s := harnessSession{Model: "m", Cwd: t.TempDir(), JobID: "event-job", Role: "coder", Write: true, ContextLimit: harnessContextLimit}
+			if tc.name == "cancelled tool" {
+				go func() { time.Sleep(200 * time.Millisecond); cancel() }()
+			}
+			_, _ = s.turn(ctx, eventSentinel+" prompt", "http://ollama.test")
+			events, raw := readHarnessEvents(t, state)
+			got := describeEvents(t, events, "event-job")
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			if strings.Contains(raw, eventSentinel) || strings.Contains(raw, s.Cwd) || strings.Contains(raw, "sleep 10") {
+				t.Fatalf("payload in events: %s", raw)
+			}
+			for _, e := range events {
+				if e.Mode != "job" || e.Role != "coder" {
+					t.Fatalf("mode: %+v", e)
+				}
+			}
+			summary, err := os.ReadFile(filepath.Join(state, "carl", "turns.jsonl"))
+			if err != nil || !strings.Contains(string(summary), `"turn":"`+events[0].Turn+`"`) {
+				t.Fatalf("summary correlation: %s %v", summary, err)
+			}
+			var out bytes.Buffer
+			if err := carlPerf(nil, &out); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(out.String(), eventSentinel) || strings.Contains(out.String(), s.Cwd) {
+				t.Fatalf("payload in report: %s", out.String())
+			}
+		})
+	}
+}
+
+func TestHarnessEventsLoopLimitAndTurnIDs(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	n := 0
+	// The model ignores the request to stop, and its forced replies are empty.
+	fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+		n++
+		if n < harnessIterations-1 {
+			return harnessResponse(fmt.Sprintf(`{"message":{"role":"assistant","tool_calls":[{"function":{"name":"read_file","arguments":{"path":"missing-%d"}}}]},"done":true}`, n)), nil
+		}
+		return harnessResponse(`{"message":{"role":"assistant","content":"ok"},"done":true}`), nil
+	})
+	// A long model name makes a long interactive ID; the report must keep it.
+	longID := "local-harness-" + strings.Repeat("model-", 30) + "123-1"
+	s := harnessSession{Model: "m", Cwd: t.TempDir(), SessionID: longID, Interactive: true, Role: "epm", ContextLimit: harnessContextLimit}
+	for i := 0; i < 2; i++ {
+		if _, err := s.turn(context.Background(), "hello", "http://ollama.test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, _ := readHarnessEvents(t, state)
+	ids := map[string]bool{}
+	for _, e := range events {
+		ids[e.Turn] = true
+		if e.Session != s.SessionID || e.Mode != "interactive" || e.Role != "epm" {
+			t.Fatalf("correlation: %+v", e)
+		}
+	}
+	if len(ids) != 2 {
+		t.Fatalf("turn IDs: %v", ids)
+	}
+	var guards []int
+	for i, e := range events {
+		if e.Event == "loop_guard" {
+			guards = append(guards, i)
+			if e.ErrorCategory != "iteration_limit" || events[i-1].Event != "tool_end" || events[i+1].Event != "model_start" || events[i+1].Request != harnessIterations-1 {
+				t.Fatalf("guard order: %+v", events[i-1:i+2])
+			}
+		}
+	}
+	if len(guards) != 1 {
+		t.Fatalf("loop guards: %v", guards)
+	}
+	report, err := buildCarlPerf(20, "")
+	if err != nil || report.Aggregate.LoopGuards["iteration_limit"] != 1 {
+		t.Fatalf("report: %+v %v", report, err)
+	}
+}
+
+func TestCarlPerfAggregatesAndFilters(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	dir := filepath.Join(state, "carl")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	ms := func(v int64) *int64 { return &v }
+	write := func(name string, v any) {
+		if err := appendHarnessJSONL(filepath.Join(dir, name), v, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, outcome := range []string{"completed", "failed", "loop_limit"} {
+		session, turn := "session-a", fmt.Sprintf("turn-%d", i)
+		if i == 2 {
+			session = "session-b"
+		}
+		at := base.Add(time.Duration(i) * time.Minute)
+		ev := func(e harnessEvent) {
+			e.Version, e.Time, e.Session, e.Turn, e.Mode, e.Role = 1, at, session, turn, "job", "coder"
+			write("events.jsonl", e)
+		}
+		ev(harnessEvent{Event: "turn_start"})
+		ev(harnessEvent{Event: "model_start", Request: 1, WaitMS: ms(1)})
+		ev(harnessEvent{Event: "model_end", Request: 1, ElapsedMS: ms(int64(10 * (i + 1))), Usage: &harnessTokens{Input: 5, Output: 2}, Outcome: "completed"})
+		ev(harnessEvent{Event: "tool_start", Call: 1, Tool: "grep"})
+		ev(harnessEvent{Event: "tool_end", Call: 1, Tool: "grep", ElapsedMS: ms(4), Outcome: "error", ErrorCategory: "tool_failure"})
+		ev(harnessEvent{Event: "turn_end", ElapsedMS: ms(int64(100 * (i + 1))), Outcome: outcome})
+		write("turns.jsonl", harnessTurnDiagnostic{Time: at, Session: session, Turn: turn, Outcome: outcome, ElapsedMS: int64(100 * (i + 1)), Usage: TokenUsage{Input: 5, Output: 2}, ModelRequests: 1, ToolCalls: 1, ToolErrors: 1})
+	}
+	report, err := buildCarlPerf(20, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := report.Aggregate
+	if a.Turns != 3 || a.Outcomes["completed"] != 1 || a.Outcomes["failed"] != 1 || a.Outcomes["loop_limit"] != 1 || a.Usage.Input != 15 || a.Usage.Output != 6 || a.ModelRequests != 3 || a.ToolCalls != 3 || a.ToolErrors != 3 || a.TurnsWithoutEvents != 0 || a.TurnsPartialEvents != 0 {
+		t.Fatalf("aggregate: %+v", a)
+	}
+	if got := a.TurnMS; got != (carlPerfLatency{Count: 3, Total: 600, P50: 200, P95: 300, Max: 300}) {
+		t.Fatalf("turn latency: %+v", got)
+	}
+	if got := a.ModelRequestMS; got != (carlPerfLatency{Count: 3, Total: 60, P50: 20, P95: 30, Max: 30}) {
+		t.Fatalf("request latency: %+v", got)
+	}
+	if tool := a.Tools["grep"]; tool == nil || *tool != (carlPerfTool{Calls: 3, Errors: 3, ElapsedMS: 12}) {
+		t.Fatalf("tool: %+v", tool)
+	}
+	if len(report.Sessions) != 2 || report.Sessions[0].Session != "session-b" || report.Sessions[1].Turns != 2 || report.Sessions[1].Mode != "job" || report.Sessions[1].Role != "coder" {
+		t.Fatalf("sessions: %+v", report.Sessions)
+	}
+	recent, err := buildCarlPerf(1, "")
+	if err != nil || recent.Aggregate.Turns != 1 || recent.Aggregate.Outcomes["loop_limit"] != 1 {
+		t.Fatalf("recent: %+v %v", recent.Aggregate, err)
+	}
+	// The session filter applies before the recent-turn bound.
+	filtered, err := buildCarlPerf(1, "session-a")
+	if err != nil || len(filtered.Sessions) != 1 || filtered.Aggregate.Turns != 1 || filtered.Aggregate.Outcomes["failed"] != 1 {
+		t.Fatalf("filtered: %+v %v", filtered.Aggregate, err)
+	}
+}
+
+func TestCarlPerfMissingAndPartialLogs(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	dir := filepath.Join(state, "carl")
+	report, err := buildCarlPerf(20, "")
+	if err != nil || report.Aggregate.Turns != 0 || report.Sources["events"].Status != "missing" || report.Sources["summaries"].Status != "missing" || report.Sessions == nil {
+		t.Fatalf("missing: %+v %v", report, err)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		// The audit log must never reach the report.
+		"audit.jsonl": `{"session":"old","tool":"` + eventSentinel + `"}` + "\n",
+		// A summary written before 0.35.0 has no turn ID.
+		"turns.jsonl": `{"time":"2026-11-29T10:00:00Z","session":"old","model":"` + eventSentinel + `","cwd":"/` + eventSentinel + `","outcome":"completed","elapsed_ms":9,"usage":{"input_tokens":2,"output_tokens":1},"model_requests":1,"tool_calls":0,"tool_errors":0}` + "\n",
+		// An unfinished turn, tampered values, garbage, and a torn last line.
+		"events.jsonl": `{"v":1,"time":"2026-11-29T11:00:00Z","event":"turn_start","session":"live","turn":"t1","mode":"interactive","role":"epm"}
+{"v":1,"time":"2026-11-29T11:00:01Z","event":"tool_start","session":"live","turn":"t1","call":1,"tool":"` + eventSentinel + `"}
+{"v":1,"time":"2026-11-29T11:00:02Z","event":"model_end","session":"live","turn":"t1","error_category":"` + eventSentinel + `"}
+not json ` + eventSentinel + `
+{"v":1,"time":"2026-11-29T11:00:03Z","event":"turn_`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := carlPerf(nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), eventSentinel) {
+		t.Fatalf("content leaked: %s", out.String())
+	}
+	var got carlPerfReport
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	a := got.Aggregate
+	if a.Turns != 2 || a.Outcomes["incomplete"] != 1 || a.Outcomes["completed"] != 1 || a.TurnsWithoutEvents != 1 || a.TurnsPartialEvents != 1 || got.Sources["events"].SkippedLines != 2 || a.Tools["unknown"].Unended != 1 || a.ModelErrors["unknown"] != 1 {
+		t.Fatalf("partial: %s", out.String())
+	}
+	// The next append terminates the torn line instead of merging with it.
+	path := filepath.Join(dir, "events.jsonl")
+	if err := appendHarnessJSONL(path, map[string]int{"ok": 1}, false); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.HasSuffix(string(b), "\"turn_\n{\"ok\":1}\n") {
+		t.Fatalf("repair: %q %v", b, err)
+	}
+	old := carlPerfReadLimit
+	defer func() { carlPerfReadLimit = old }()
+	carlPerfReadLimit = 20
+	report, err = buildCarlPerf(20, "")
+	if err != nil || report.Sources["events"].Status != "truncated" {
+		t.Fatalf("truncated: %+v %v", report.Sources["events"], err)
+	}
+}
+
+func TestHarnessLogConcurrentWritesAndPermissions(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	dir := filepath.Join(state, "carl")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	old := harnessLogLockLimit
+	harnessLogLockLimit = 30 * time.Second
+	defer func() { harnessLogLockLimit = old }()
+	const writers, each = 12, 40
+	var group sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		group.Add(1)
+		go func(i int) {
+			defer group.Done()
+			var warnings bytes.Buffer
+			s := harnessSession{JobID: fmt.Sprintf("job-%d", i), Warnings: &warnings}
+			log := s.newTurnLog(s.JobID)
+			for n := 1; n <= each; n++ {
+				log.emit(harnessEvent{Event: "model_start", Request: n})
+			}
+			if warnings.Len() > 0 {
+				t.Error(warnings.String())
+			}
+		}(i)
+	}
+	group.Wait()
+	events, _ := readHarnessEvents(t, state)
+	next := map[string]int{}
+	for _, e := range events {
+		next[e.Session]++
+		if e.Request != next[e.Session] {
+			t.Fatalf("order: %+v", e)
+		}
+	}
+	if len(events) != writers*each || len(next) != writers {
+		t.Fatalf("%d events from %d sessions", len(events), len(next))
+	}
+	for p, want := range map[string]os.FileMode{dir: 0700, path: 0600} {
+		info, err := os.Stat(p)
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatalf("%s: %v %v", p, info, err)
+		}
+	}
+}
+
+func TestHarnessLogFailureDoesNotFailTurn(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("locked=%v", locked), func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+			path := filepath.Join(state, "carl", "events.jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if locked {
+				old := harnessLogLockLimit
+				harnessLogLockLimit = 10 * time.Millisecond
+				defer func() { harnessLogLockLimit = old }()
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			fakeOllama(t, func(*http.Request) (*http.Response, error) {
+				return harnessResponse(`{"message":{"role":"assistant","content":"fine"},"done":true}`), nil
+			})
+			var warnings bytes.Buffer
+			s := harnessSession{Model: "m", Cwd: t.TempDir(), ContextLimit: harnessContextLimit, Warnings: &warnings}
+			got, err := s.turn(context.Background(), "hello", "http://ollama.test")
+			if err != nil || got != "fine" || strings.Count(warnings.String(), "event log unavailable") != 1 {
+				t.Fatal(got, err, warnings.String())
 			}
 		})
 	}

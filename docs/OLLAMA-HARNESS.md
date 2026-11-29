@@ -14,6 +14,40 @@ This is a deliberate risk accepted by the owner for prompt-injection experiments
 
 Each Carl turn also appends one JSON object to `~/.local/state/agent-bridge/carl/turns.jsonl` by default. The directory is mode 700 and the file mode 600. Entries contain the UTC completion time, session ID, model, cwd, outcome (`completed`, `failed`, `cancelled`, or `loop_limit`), a fixed error category when applicable, elapsed milliseconds, per-turn Ollama input/output tokens, model request count, tool call count, and tool error count. A tool that returns an `error:` result marks `tool_failure` while the turn can still complete. The log contains no prompts, replies, thinking, tool arguments/results, or raw error messages. Inspect recent turns with `tail -n 20 ~/.local/state/agent-bridge/carl/turns.jsonl`. If a diagnostics append fails, Carl warns on stderr; it does not change a successful turn's result. A process terminated before a turn returns may leave no entry.
 
+## Event log (0.35.0)
+
+Interactive `carl` and `agent-bridge start --agent carl` jobs share one harness, so both append to `~/.local/state/agent-bridge/carl/events.jsonl` (directory mode 700, file mode 600), whoever started them. `AGENT_BRIDGE_STATE_DIR` moves it with the rest of the state; sessions with different state directories write different logs.
+
+Each line is one object. All events have `v` (schema version, 1), `time` (UTC), `event`, `session` (job ID, or the interactive session ID used by the monitor), `turn` (random per turn, also written to `turns.jsonl`), `mode` (`interactive`, which includes `--prompt-file` runs, `job`, or `other`), and `role` (`epm`, `coder`, or `unknown`).
+
+| `event` | Additional fields |
+| --- | --- |
+| `turn_start` | none |
+| `model_start` | `request` (1-based within the turn), `wait_ms` (wait for the model lease and local lock) |
+| `model_end` | `request`, `elapsed_ms`, `usage`, `outcome` (`completed`, `incomplete`, `failed`, `cancelled`), `error_category` |
+| `tool_start` | `request`, `call` (1-based within the turn), `tool` |
+| `tool_end` | `request`, `call`, `tool`, `elapsed_ms`, `outcome` (`ok`, `error`, `repeated`, `cancelled`, `failed`), `error_category` |
+| `loop_guard` | `error_category`: `iteration_limit` or `repeated_calls`; Carl is now forcing an answer without tools |
+| `turn_end` | `elapsed_ms`, `usage`, `outcome` (`completed`, `failed`, `cancelled`, `loop_limit`), `error_category` |
+
+`usage` is `{"input_tokens":N,"output_tokens":N}`. `error_category` is one of `model_failure`, `cancellation`, `timeout`, `tool_failure`, `transport`, `model_missing`, `http_error`, `stream_error`, `stall`, `incomplete_stream`, or the two guard values. A model request that fails records zero tokens. An `incomplete` request is a stream that ended without Ollama's `done` marker; the turn still uses what arrived. A `tool_end` with category `cancellation` or `timeout` means the turn's context ended during the tool; its outcome is `cancelled` or `failed`. A tool's own timeout is an `error`. `tool` is a registered tool name or `unknown`. `elapsed_ms` for a tool includes any wait for interactive confirmation, and turn time includes it too. `loop_limit` is a defensive fallback that the current forced-answer logic does not normally reach; use `loop_guard` to find turns that hit a limit. The existing interactive session ID includes a sanitized form of the model name selected at launch. Apart from that, the events contain no model name, working directory, prompt, reply, thinking, tool argument or result, path, or raw error text.
+
+Cost and durability: a turn writes two events, plus two per model request, two per tool call, and any guard. Each append opens the file, takes an exclusive lock, writes one line, and closes. Only `turn_end` calls `fsync` (the `turns.jsonl` summary also does), so process crashes keep completed appends, while power loss or an OS crash can lose events not yet flushed. The lock wait is limited to one second per append. A failed append warns once per turn (twice if the summary also fails) on stderr, or in the job's `stderr.log`, and never changes the turn's result. The next append ends any torn last line first. The logs are not rotated.
+
+## `carl perf`
+
+```
+carl perf [--n 20] [--session ID]
+carl perf --n 200
+carl perf --session 20261129T202515-2246806 --n 50
+```
+
+It prints one line of JSON from `events.jsonl` and `turns.jsonl`; it never reads `audit.jsonl` and creates no files. `--n` (1 to 1000) keeps the most recently active turns, after the exact-match `--session` filter. The top level has `v`, `generated_at`, `filter`, `sources`, `aggregate`, and `sessions` (newest first, each with `session`, `mode`, `role`, `first`, `last`, and the aggregate's fields). Statistics are `turns`, `outcomes`, `error_categories`, `usage`, `model_requests`, `model_errors`, `loop_guards`, `tool_calls`, `tool_errors`, `tools` (per name: `calls`, `errors`, `cancelled`, `repeated`, `unended`, `elapsed_ms`), `turn_ms`, `model_request_ms`, `model_wait_ms` (each `count`, `total`, nearest-rank `p50` and `p95`, `max`), `turns_without_events`, and `turns_partial_events`.
+
+Turn totals come from the summary when there is one, otherwise from events. Per-tool figures, request latency, model errors, and guards come only from events, so per-tool errors can differ from `tool_errors` when a tool is cancelled. An `incomplete` turn has no end record: it is either still running or its process stopped. Summaries written before 0.35.0 count as `turns_without_events`. Each source reports `status` (`ok`, `missing`, or `truncated`) and `skipped_lines` (unreadable lines, including one being written). Missing logs give an empty report with exit status 0; other read errors fail the command. Only the newest 32 MiB of each file is read; `truncated` means older turns are absent and the oldest included turn may be partial. Unrecognized values are reported as `unknown`.
+
+## Upgrading a running Carl
+
 Diagnostics are added by a future Carl binary launch. The currently running interactive Carl process continues using its already loaded binary and cannot backfill earlier turns; rebuilding or installing alone does not change that process. Leave it running if you need its current conversation, then launch the updated binary separately or restart Carl when convenient. The existing audit log and live monitor keep their current behavior.
 
 `agent-bridge start --agent carl --role epm --cwd DIR --name NAME --prompt-file F --write` launches Carl in a user systemd unit and records it as `carl` in the normal job registry. `--agent ollama` is a legacy alias for new jobs; historical Ollama jobs remain readable. `--role coder` is an explicit coding assignment. The profile defaults retain the names `ollama-epm` and `ollama-std`; bundled profiles identify Carl and older custom `agent: ollama` profiles still work; set `--profile` to choose another approved profile. `spawn_agent` accepts `agent: carl` or the legacy alias and takes `role`, `agent`, `repo`, `task`, `reason`, and either `task_file` (an Agent task spec v1 path) or inline `goal`, `owns`, `avoid`, `checks`, and `complexity`. An optional inline `detail` path adds existing instructions; nonexistent paths are ignored. An existing `task_file` must name a nonempty, existing detail file. Carl generates a private `detail.md` for every request under bridge state, with the role, task fields, constraints, and report v2 instructions, and points the queued `task.yaml` to it. Paths may be relative to `--cwd` or start with `~/`.

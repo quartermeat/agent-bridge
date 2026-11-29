@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.35.0 Carl performance events (2026-11-29)
+
+Carl now records payload-free lifecycle events for interactive and bridge-job turns in private `carl/events.jsonl`. `carl perf` aggregates recent turns and events by session as JSON without reading the payload-bearing audit log. See `docs/OLLAMA-HARNESS.md` and the task and report in `docs/tasks/`. The new binary still needs installation and a live Carl worker smoke test. Existing interactive Carl processes retain their old binary until relaunched.
+
 ## v0.33.1 Carl turn diagnostics (2026-11-29)
 
 Carl now appends private, payload-free turn metrics to `~/.local/state/agent-bridge/carl/turns.jsonl` after each turn. See `docs/OLLAMA-HARNESS.md` for fields and inspection. The existing audit and live monitor continue. The installed Carl process must be relaunched to use this version; it cannot backfill earlier turns. The worker verified formatting, Go tests, and vet. No live Carl process was restarted during integration.

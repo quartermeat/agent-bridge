@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,8 @@ const (
 )
 
 var harnessStreamStallLimit = 120 * time.Second
+
+var harnessLogLockLimit = time.Second
 
 type harnessCall struct {
 	ID       string `json:"id"`
@@ -60,6 +63,7 @@ type harnessSession struct {
 	Confirm                 func(string) bool
 	Output                  io.Writer
 	Events                  io.Writer
+	Warnings                io.Writer // logging failures; nil uses stderr
 	Usage                   TokenUsage
 	Messages                []harnessMessage
 	ActivityPath            string
@@ -205,6 +209,7 @@ func harnessAuditPath() (string, error) {
 type harnessTurnDiagnostic struct {
 	Time          time.Time  `json:"time"`
 	Session       string     `json:"session"`
+	Turn          string     `json:"turn,omitempty"`
 	Model         string     `json:"model"`
 	Cwd           string     `json:"cwd"`
 	Outcome       string     `json:"outcome"`
@@ -217,6 +222,10 @@ type harnessTurnDiagnostic struct {
 }
 
 func harnessDiagnosticsPath() (string, error) {
+	return harnessLogPath("turns.jsonl")
+}
+
+func harnessLogPath(name string) (string, error) {
 	r, err := root()
 	if err != nil {
 		return "", err
@@ -228,7 +237,7 @@ func harnessDiagnosticsPath() (string, error) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "turns.jsonl"), nil
+	return filepath.Join(dir, name), nil
 }
 
 func appendHarnessDiagnostic(entry harnessTurnDiagnostic) error {
@@ -236,12 +245,20 @@ func appendHarnessDiagnostic(entry harnessTurnDiagnostic) error {
 	if err != nil {
 		return err
 	}
+	return appendHarnessJSONL(p, entry, true)
+}
+
+// appendHarnessJSONL appends one line under an exclusive file lock. The lock
+// wait is bounded so a stuck writer cannot hang a turn. A torn last line left by
+// a killed writer is terminated first, and a failed write is rolled back, so one
+// bad append cannot damage a later entry.
+func appendHarnessJSONL(path string, entry any, durable bool) error {
 	b, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -249,18 +266,136 @@ func appendHarnessDiagnostic(entry harnessTurnDiagnostic) error {
 	if err := f.Chmod(0600); err != nil {
 		return err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	deadline := time.Now().Add(harnessLogLockLimit)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if (err != syscall.EWOULDBLOCK && err != syscall.EINTR) || !time.Now().Before(deadline) {
+			return fmt.Errorf("lock log: %w", err)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	err = func() error {
+		defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		size := info.Size()
+		if size > 0 {
+			var last [1]byte
+			if _, err := f.ReadAt(last[:], size-1); err != nil {
+				return err
+			}
+			if last[0] != '\n' {
+				b = append([]byte{'\n'}, b...)
+			}
+		}
+		if _, err := f.Write(b); err != nil {
+			_ = f.Truncate(size)
+			return err
+		}
+		return nil
+	}()
+	if err != nil || !durable {
 		return err
 	}
-	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	n, err := f.Write(b)
-	if err != nil {
-		return err
-	}
-	if n != len(b) {
-		return io.ErrShortWrite
-	}
+	// Sync after unlocking so other sessions do not wait on the disk.
 	return f.Sync()
+}
+
+// harnessEvent is the complete events.jsonl schema. Every string is either a
+// generated ID or one of a fixed set of values; never add free text here.
+type harnessEvent struct {
+	Version       int            `json:"v"`
+	Time          time.Time      `json:"time"`
+	Event         string         `json:"event"`
+	Session       string         `json:"session"`
+	Turn          string         `json:"turn"`
+	Mode          string         `json:"mode"`
+	Role          string         `json:"role"`
+	Request       int            `json:"request,omitempty"`
+	Call          int            `json:"call,omitempty"`
+	Tool          string         `json:"tool,omitempty"`
+	WaitMS        *int64         `json:"wait_ms,omitempty"`
+	ElapsedMS     *int64         `json:"elapsed_ms,omitempty"`
+	Usage         *harnessTokens `json:"usage,omitempty"`
+	Outcome       string         `json:"outcome,omitempty"`
+	ErrorCategory string         `json:"error_category,omitempty"`
+}
+
+type harnessTokens struct {
+	Input  int64 `json:"input_tokens"`
+	Output int64 `json:"output_tokens"`
+}
+
+func harnessMillis(since time.Time) *int64 {
+	ms := time.Since(since).Milliseconds()
+	return &ms
+}
+
+// harnessTurnLog stamps the correlation fields on one turn's events. It warns
+// once per turn and never returns an error to the caller.
+type harnessTurnLog struct {
+	base   harnessEvent
+	warn   io.Writer
+	warned bool
+}
+
+func (l *harnessTurnLog) emit(e harnessEvent) {
+	e.Version, e.Time = 1, time.Now().UTC()
+	e.Session, e.Turn, e.Mode, e.Role = l.base.Session, l.base.Turn, l.base.Mode, l.base.Role
+	p, err := harnessLogPath("events.jsonl")
+	if err == nil {
+		// Only the turn's last event is synced; see docs/OLLAMA-HARNESS.md.
+		err = appendHarnessJSONL(p, e, e.Event == "turn_end")
+	}
+	if err != nil && !l.warned {
+		l.warned = true
+		fmt.Fprintln(l.warn, "Carl: event log unavailable:", err)
+	}
+}
+
+func (s *harnessSession) warningWriter() io.Writer {
+	if s.Warnings != nil {
+		return s.Warnings
+	}
+	return os.Stderr
+}
+
+func (s *harnessSession) newTurnLog(session string) *harnessTurnLog {
+	mode, role := "other", "unknown"
+	if s.JobID != "" {
+		mode = "job"
+	} else if s.Interactive {
+		mode = "interactive"
+	}
+	if s.Role == "epm" || s.Role == "coder" {
+		role = s.Role
+	}
+	return &harnessTurnLog{base: harnessEvent{Session: session, Turn: harnessRandomID(), Mode: mode, Role: role}, warn: s.warningWriter()}
+}
+
+func harnessRandomID() string {
+	var id [12]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return fmt.Sprintf("local-%d-%d", os.Getpid(), time.Now().UnixNano())
+	}
+	return hex.EncodeToString(id[:])
+}
+
+// harnessContextOutcome classifies a failure, preferring cancellation and
+// deadline over the supplied category.
+func harnessContextOutcome(ctx context.Context, err error, category string) (string, string) {
+	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return "cancelled", "cancellation"
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "failed", "timeout"
+	}
+	return "failed", category
 }
 
 func (s *harnessSession) diagnosticSessionID() string {
@@ -271,12 +406,7 @@ func (s *harnessSession) diagnosticSessionID() string {
 		return s.Activity.ID
 	}
 	if s.SessionID == "" {
-		var id [12]byte
-		if _, err := rand.Read(id[:]); err == nil {
-			s.SessionID = hex.EncodeToString(id[:])
-		} else {
-			s.SessionID = fmt.Sprintf("local-%d-%d", os.Getpid(), time.Now().UnixNano())
-		}
+		s.SessionID = harnessRandomID()
 	}
 	return s.SessionID
 }
@@ -423,6 +553,378 @@ func carlAudit(args []string) error {
 		fmt.Println(string(line))
 	}
 	return nil
+}
+
+const carlPerfUsage = "carl perf [--n 20] [--session ID]"
+
+// carlPerfReadLimit bounds how much of the newest part of each log is read.
+var carlPerfReadLimit int64 = 32 << 20
+
+// Interactive session IDs include the model name and are also file names, so
+// they can be long but stay under 256 bytes.
+var carlPerfSessionID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,256}$`)
+
+type carlPerfSource struct {
+	Status       string `json:"status"` // ok, missing, or truncated
+	SkippedLines int    `json:"skipped_lines"`
+}
+
+type carlPerfLatency struct {
+	Count int   `json:"count"`
+	Total int64 `json:"total"`
+	P50   int64 `json:"p50"`
+	P95   int64 `json:"p95"`
+	Max   int64 `json:"max"`
+}
+
+type carlPerfTool struct {
+	Calls     int   `json:"calls"`
+	Errors    int   `json:"errors"`
+	Cancelled int   `json:"cancelled"`
+	Repeated  int   `json:"repeated"`
+	Unended   int   `json:"unended"`
+	ElapsedMS int64 `json:"elapsed_ms"`
+}
+
+type carlPerfStats struct {
+	Turns              int                      `json:"turns"`
+	Outcomes           map[string]int           `json:"outcomes"`
+	ErrorCategories    map[string]int           `json:"error_categories"`
+	Usage              harnessTokens            `json:"usage"`
+	ModelRequests      int                      `json:"model_requests"`
+	ModelErrors        map[string]int           `json:"model_errors"`
+	LoopGuards         map[string]int           `json:"loop_guards"`
+	ToolCalls          int                      `json:"tool_calls"`
+	ToolErrors         int                      `json:"tool_errors"`
+	Tools              map[string]*carlPerfTool `json:"tools"`
+	TurnMS             carlPerfLatency          `json:"turn_ms"`
+	ModelRequestMS     carlPerfLatency          `json:"model_request_ms"`
+	ModelWaitMS        carlPerfLatency          `json:"model_wait_ms"`
+	TurnsWithoutEvents int                      `json:"turns_without_events"`
+	TurnsPartialEvents int                      `json:"turns_partial_events"`
+
+	turnTimes, requestTimes, waitTimes []int64
+}
+
+type carlPerfSession struct {
+	Session string    `json:"session"`
+	Mode    string    `json:"mode"`
+	Role    string    `json:"role"`
+	First   time.Time `json:"first"`
+	Last    time.Time `json:"last"`
+	carlPerfStats
+}
+
+type carlPerfReport struct {
+	Version     int       `json:"v"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Filter      struct {
+		N       int    `json:"n"`
+		Session string `json:"session,omitempty"`
+	} `json:"filter"`
+	Sources   map[string]*carlPerfSource `json:"sources"`
+	Aggregate *carlPerfStats             `json:"aggregate"`
+	Sessions  []*carlPerfSession         `json:"sessions"`
+}
+
+type carlPerfTurn struct {
+	session, id string
+	first, last time.Time
+	events      []harnessEvent
+	summary     *harnessTurnDiagnostic
+}
+
+// carlPerfLines passes the newest lines of a log to accept, which returns false
+// for a line it cannot use.
+func carlPerfLines(path string, accept func([]byte) bool) (*carlPerfSource, error) {
+	source := &carlPerfSource{Status: "ok"}
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		source.Status = "missing"
+		return source, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	offset := max(info.Size()-carlPerfReadLimit, 0)
+	if offset > 0 {
+		source.Status = "truncated"
+		// Start one byte early so a line beginning at the boundary is kept.
+		offset--
+	}
+	b, err := io.ReadAll(io.NewSectionReader(f, offset, info.Size()-offset))
+	if err != nil {
+		return nil, err
+	}
+	if source.Status == "truncated" {
+		_, b, _ = bytes.Cut(b, []byte{'\n'})
+	}
+	for _, line := range bytes.Split(b, []byte{'\n'}) {
+		if len(bytes.TrimSpace(line)) > 0 && !accept(line) {
+			source.SkippedLines++
+		}
+	}
+	return source, nil
+}
+
+// carlPerfValue keeps log strings that belong to the fixed vocabulary, so a
+// damaged or edited log cannot put free text into the report.
+func carlPerfValue(value string, allowed ...string) string {
+	for _, a := range allowed {
+		if value == a {
+			return value
+		}
+	}
+	return "unknown"
+}
+
+func carlPerfOutcome(v string) string {
+	return carlPerfValue(v, "completed", "failed", "cancelled", "loop_limit", "incomplete")
+}
+
+func carlPerfCategory(v string) string {
+	return carlPerfValue(v, "model_failure", "cancellation", "timeout", "tool_failure", "transport", "model_missing", "http_error", "stream_error", "stall", "incomplete_stream")
+}
+
+func (st *carlPerfStats) add(t *carlPerfTurn) {
+	st.Turns++
+	outcome, category := "incomplete", ""
+	var elapsed *int64
+	var eventUsage harnessTokens
+	requests, calls, toolErrors := 0, 0, 0
+	started, ended := false, false
+	open := map[int]string{}
+	for _, e := range t.events {
+		switch e.Event {
+		case "turn_start":
+			started = true
+		case "turn_end":
+			ended = true
+			outcome, category, elapsed = e.Outcome, e.ErrorCategory, e.ElapsedMS
+		case "loop_guard":
+			st.LoopGuards[carlPerfValue(e.ErrorCategory, "iteration_limit", "repeated_calls")]++
+		case "model_start":
+			requests++
+			if e.WaitMS != nil {
+				st.waitTimes = append(st.waitTimes, *e.WaitMS)
+			}
+		case "model_end":
+			if e.ElapsedMS != nil {
+				st.requestTimes = append(st.requestTimes, *e.ElapsedMS)
+			}
+			if e.Usage != nil {
+				eventUsage.Input += e.Usage.Input
+				eventUsage.Output += e.Usage.Output
+			}
+			if e.ErrorCategory != "" {
+				st.ModelErrors[carlPerfCategory(e.ErrorCategory)]++
+			}
+		case "tool_start", "tool_end":
+			name := monitoredToolName(e.Tool)
+			tool := st.Tools[name]
+			if tool == nil {
+				tool = &carlPerfTool{}
+				st.Tools[name] = tool
+			}
+			if e.Event == "tool_start" {
+				calls++
+				tool.Calls++
+				open[e.Call] = name
+				continue
+			}
+			if _, ok := open[e.Call]; ok {
+				delete(open, e.Call)
+			} else {
+				calls++
+				tool.Calls++
+			}
+			if e.ElapsedMS != nil {
+				tool.ElapsedMS += *e.ElapsedMS
+			}
+			switch {
+			case e.ErrorCategory == "cancellation" || e.ErrorCategory == "timeout":
+				tool.Cancelled++
+			case e.Outcome == "error":
+				toolErrors++
+				tool.Errors++
+			case e.Outcome == "repeated":
+				tool.Repeated++
+			}
+		}
+	}
+	for _, name := range open {
+		st.Tools[name].Unended++
+	}
+	// The per-turn summary is authoritative for totals when it exists.
+	usage := eventUsage
+	if s := t.summary; s != nil {
+		outcome, category, elapsed = s.Outcome, s.ErrorCategory, &s.ElapsedMS
+		usage = harnessTokens{Input: s.Usage.Input, Output: s.Usage.Output}
+		requests, calls, toolErrors = s.ModelRequests, s.ToolCalls, s.ToolErrors
+	}
+	st.Outcomes[carlPerfOutcome(outcome)]++
+	if category != "" {
+		st.ErrorCategories[carlPerfCategory(category)]++
+	}
+	if elapsed != nil {
+		st.turnTimes = append(st.turnTimes, *elapsed)
+	}
+	st.Usage.Input += usage.Input
+	st.Usage.Output += usage.Output
+	st.ModelRequests += requests
+	st.ToolCalls += calls
+	st.ToolErrors += toolErrors
+	if len(t.events) == 0 {
+		st.TurnsWithoutEvents++
+	} else if !started || !ended {
+		st.TurnsPartialEvents++
+	}
+}
+
+// carlPerfPercentiles uses the nearest-rank method.
+func carlPerfPercentiles(values []int64) carlPerfLatency {
+	l := carlPerfLatency{Count: len(values)}
+	if len(values) == 0 {
+		return l
+	}
+	sorted := append([]int64(nil), values...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	for _, v := range sorted {
+		l.Total += v
+	}
+	rank := func(p int) int64 { return sorted[(p*len(sorted)+99)/100-1] }
+	l.P50, l.P95, l.Max = rank(50), rank(95), sorted[len(sorted)-1]
+	return l
+}
+
+func newCarlPerfStats() carlPerfStats {
+	return carlPerfStats{Outcomes: map[string]int{}, ErrorCategories: map[string]int{}, ModelErrors: map[string]int{}, LoopGuards: map[string]int{}, Tools: map[string]*carlPerfTool{}}
+}
+
+func (st *carlPerfStats) finish() {
+	st.TurnMS = carlPerfPercentiles(st.turnTimes)
+	st.ModelRequestMS = carlPerfPercentiles(st.requestTimes)
+	st.ModelWaitMS = carlPerfPercentiles(st.waitTimes)
+}
+
+// buildCarlPerf reads only events.jsonl and turns.jsonl. It never opens the
+// payload-bearing audit log, and it creates no files.
+func buildCarlPerf(n int, session string) (*carlPerfReport, error) {
+	state, err := root()
+	if err != nil {
+		return nil, err
+	}
+	turns := map[[2]string]*carlPerfTurn{}
+	find := func(sessionID, turnID string, at time.Time) *carlPerfTurn {
+		key := [2]string{sessionID, turnID}
+		t := turns[key]
+		if t == nil {
+			t = &carlPerfTurn{session: sessionID, id: turnID, first: at, last: at}
+			turns[key] = t
+		}
+		if at.Before(t.first) {
+			t.first = at
+		}
+		if at.After(t.last) {
+			t.last = at
+		}
+		return t
+	}
+	events, err := carlPerfLines(filepath.Join(state, "carl", "events.jsonl"), func(line []byte) bool {
+		var e harnessEvent
+		if json.Unmarshal(line, &e) != nil || e.Version != 1 || e.Time.IsZero() || !carlPerfSessionID.MatchString(e.Session) || !carlPerfSessionID.MatchString(e.Turn) || carlPerfValue(e.Event, "turn_start", "turn_end", "model_start", "model_end", "tool_start", "tool_end", "loop_guard") == "unknown" {
+			return false
+		}
+		if session == "" || e.Session == session {
+			t := find(e.Session, e.Turn, e.Time)
+			t.events = append(t.events, e)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read Carl events: %w", err)
+	}
+	legacy := 0
+	summaries, err := carlPerfLines(filepath.Join(state, "carl", "turns.jsonl"), func(line []byte) bool {
+		var d harnessTurnDiagnostic
+		if json.Unmarshal(line, &d) != nil || d.Time.IsZero() || !carlPerfSessionID.MatchString(d.Session) || (d.Turn != "" && !carlPerfSessionID.MatchString(d.Turn)) {
+			return false
+		}
+		if session != "" && d.Session != session {
+			return true
+		}
+		id := d.Turn
+		if id == "" { // summaries written before 0.35.0
+			legacy++
+			id = "#" + strconv.Itoa(legacy)
+		}
+		find(d.Session, id, d.Time).summary = &d
+		return true
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read Carl turn summaries: %w", err)
+	}
+	recent := make([]*carlPerfTurn, 0, len(turns))
+	for _, t := range turns {
+		recent = append(recent, t)
+	}
+	sort.Slice(recent, func(i, j int) bool {
+		if !recent[i].last.Equal(recent[j].last) {
+			return recent[i].last.After(recent[j].last)
+		}
+		return recent[i].session+recent[i].id > recent[j].session+recent[j].id
+	})
+	if len(recent) > n {
+		recent = recent[:n]
+	}
+	aggregate := newCarlPerfStats()
+	report := &carlPerfReport{Version: 1, GeneratedAt: time.Now().UTC(), Sources: map[string]*carlPerfSource{"events": events, "summaries": summaries}, Aggregate: &aggregate, Sessions: []*carlPerfSession{}}
+	report.Filter.N, report.Filter.Session = n, session
+	bySession := map[string]*carlPerfSession{}
+	for _, t := range recent { // newest session first
+		s := bySession[t.session]
+		if s == nil {
+			s = &carlPerfSession{Session: t.session, Mode: "unknown", Role: "unknown", First: t.first, Last: t.last, carlPerfStats: newCarlPerfStats()}
+			bySession[t.session] = s
+			report.Sessions = append(report.Sessions, s)
+		}
+		if t.first.Before(s.First) {
+			s.First = t.first
+		}
+		if len(t.events) > 0 && s.Mode == "unknown" {
+			s.Mode = carlPerfValue(t.events[0].Mode, "interactive", "job", "other")
+			s.Role = carlPerfValue(t.events[0].Role, "epm", "coder")
+		}
+		s.add(t)
+		aggregate.add(t)
+	}
+	aggregate.finish()
+	for _, s := range report.Sessions {
+		s.finish()
+	}
+	return report, nil
+}
+
+func carlPerf(args []string, w io.Writer) error {
+	f := flag.NewFlagSet("carl perf", flag.ContinueOnError)
+	n := f.Int("n", 20, "Most recent turns to include (1-1000)")
+	session := f.String("session", "", "Only this session or job ID")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 || *n < 1 || *n > 1000 || (*session != "" && !carlPerfSessionID.MatchString(*session)) {
+		return errors.New("usage: " + carlPerfUsage)
+	}
+	report, err := buildCarlPerf(*n, *session)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(report)
 }
 
 func (s *harnessSession) tool(ctx context.Context, c harnessCall) string {
@@ -1320,24 +1822,22 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 	started := time.Now()
 	before := s.Usage
 	diagnostic := harnessTurnDiagnostic{Session: s.diagnosticSessionID(), Model: s.Model, Cwd: s.Cwd, Outcome: "completed"}
+	log := s.newTurnLog(diagnostic.Session)
+	diagnostic.Turn = log.base.Turn
+	log.emit(harnessEvent{Event: "turn_start"})
 	defer func() {
 		diagnostic.Time = time.Now().UTC()
 		diagnostic.ElapsedMS = time.Since(started).Milliseconds()
 		diagnostic.Usage = TokenUsage{Input: s.Usage.Input - before.Input, Output: s.Usage.Output - before.Output}
 		if turnErr != nil {
-			diagnostic.Outcome = "failed"
-			diagnostic.ErrorCategory = "model_failure"
-			if errors.Is(turnErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-				diagnostic.Outcome = "cancelled"
-				diagnostic.ErrorCategory = "cancellation"
-			} else if errors.Is(turnErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				diagnostic.ErrorCategory = "timeout"
-			}
+			diagnostic.Outcome, diagnostic.ErrorCategory = harnessContextOutcome(ctx, turnErr, "model_failure")
 		} else if diagnostic.ToolErrors > 0 && diagnostic.Outcome == "completed" {
 			diagnostic.ErrorCategory = "tool_failure"
 		}
+		usage := harnessTokens{Input: diagnostic.Usage.Input, Output: diagnostic.Usage.Output}
+		log.emit(harnessEvent{Event: "turn_end", ElapsedMS: &diagnostic.ElapsedMS, Usage: &usage, Outcome: diagnostic.Outcome, ErrorCategory: diagnostic.ErrorCategory})
 		if err := appendHarnessDiagnostic(diagnostic); err != nil {
-			fmt.Fprintln(os.Stderr, "Carl: turn diagnostics unavailable:", err)
+			fmt.Fprintln(s.warningWriter(), "Carl: turn diagnostics unavailable:", err)
 		}
 	}()
 	s.publishActivity("thinking", "", true, false)
@@ -1360,9 +1860,11 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 		if forced && !forceAnswer {
 			s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Answer the user now using information already available. Do not call tools. State uncertainty plainly."})
 			forceAnswer = true
+			log.emit(harnessEvent{Event: "loop_guard", ErrorCategory: "iteration_limit"})
 		}
 		s.status("Carl: thinking…")
 		s.publishActivity("thinking", "", false, false)
+		waitStarted := time.Now()
 		if err := waitForModelLease(ctx); err != nil {
 			return "", err
 		}
@@ -1378,11 +1880,22 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 		body, _ := json.Marshal(request)
 		requestCtx, requestCancel := context.WithCancel(ctx)
 		diagnostic.ModelRequests++
+		requestNumber := diagnostic.ModelRequests
+		log.emit(harnessEvent{Event: "model_start", Request: requestNumber, WaitMS: harnessMillis(waitStarted)})
+		requestStarted := time.Now()
+		endModel := func(outcome, category string, in, out int64) {
+			log.emit(harnessEvent{Event: "model_end", Request: requestNumber, ElapsedMS: harnessMillis(requestStarted), Usage: &harnessTokens{Input: in, Output: out}, Outcome: outcome, ErrorCategory: category})
+		}
+		failModel := func(err error, category string) {
+			outcome, category := harnessContextOutcome(ctx, err, category)
+			endModel(outcome, category, 0, 0)
+		}
 		resp, err := ollamaRequest(requestCtx, http.MethodPost, "/api/chat", base, bytes.NewReader(body))
 		if err != nil {
 			requestCancel()
 			localModelSerial.Unlock()
 			unlock()
+			failModel(err, "transport")
 			return "", err
 		}
 		if resp.StatusCode/100 != 2 {
@@ -1392,13 +1905,16 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 			localModelSerial.Unlock()
 			unlock()
 			if resp.StatusCode == 404 {
+				failModel(nil, "model_missing")
 				return "", fmt.Errorf("Ollama model %q missing", s.Model)
 			}
+			failModel(nil, "http_error")
 			return "", fmt.Errorf("Ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 		var message harnessMessage
 		message.Role = "assistant"
 		var in, out int64
+		done := false
 		var stalled atomic.Bool
 		timer := time.AfterFunc(harnessStreamStallLimit, func() { stalled.Store(true); requestCancel() })
 		dec := json.NewDecoder(io.LimitReader(activityReader{Reader: resp.Body, reset: func() { timer.Reset(harnessStreamStallLimit) }}, 32<<20))
@@ -1426,6 +1942,7 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 			message.ToolCalls = append(message.ToolCalls, chunk.Message.ToolCalls...)
 			if chunk.Done {
 				in, out = chunk.PromptEvalCount, chunk.EvalCount
+				done = true
 				break
 			}
 		}
@@ -1435,13 +1952,22 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 		localModelSerial.Unlock()
 		unlock()
 		if stalled.Load() {
+			failModel(nil, "stall")
 			return "", errors.New("Ollama stream stalled for 120 seconds without data")
 		}
 		if ctx.Err() != nil {
+			failModel(ctx.Err(), "")
 			return "", ctx.Err()
 		}
 		if err != nil {
+			failModel(err, "stream_error")
 			return "", err
+		}
+		if done {
+			endModel("completed", "", in, out)
+		} else {
+			// The turn still uses whatever arrived; the log records the truncation.
+			endModel("incomplete", "incomplete_stream", in, out)
 		}
 		s.Usage.Input += in
 		s.Usage.Output += out
@@ -1490,14 +2016,25 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 			key := harnessCallKey(call)
 			seen[key]++
 			result := ""
+			toolEvent := harnessEvent{Event: "tool_start", Request: requestNumber, Call: diagnostic.ToolCalls, Tool: monitoredToolName(call.Function.Name)}
+			log.emit(toolEvent)
+			toolStarted := time.Now()
+			toolEvent.Event, toolEvent.Outcome = "tool_end", "ok"
 			if seen[key] > 1 {
 				result = fmt.Sprintf("[identical tool call repeated; result already shown earlier in this turn (%d occurrences)]", seen[key])
+				toolEvent.Outcome = "repeated"
 			} else {
 				result = s.tool(ctx, call)
 			}
+			toolEvent.ElapsedMS = harnessMillis(toolStarted)
 			if strings.HasPrefix(result, "error:") {
 				diagnostic.ToolErrors++
+				toolEvent.Outcome, toolEvent.ErrorCategory = "error", "tool_failure"
 			}
+			if err := ctx.Err(); err != nil {
+				toolEvent.Outcome, toolEvent.ErrorCategory = harnessContextOutcome(ctx, err, "tool_failure")
+			}
+			log.emit(toolEvent)
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
@@ -1509,6 +2046,9 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 				_ = json.NewEncoder(s.Events).Encode(map[string]any{"type": "tool.result", "name": call.Function.Name, "result": result})
 			}
 			if seen[key] >= 3 {
+				if !forceAnswer {
+					log.emit(harnessEvent{Event: "loop_guard", ErrorCategory: "repeated_calls"})
+				}
 				forceAnswer = true
 			}
 		}
@@ -1536,6 +2076,13 @@ func localHarnessCommandNamed(name string, args []string) error {
 	file := f.String("prompt-file", "", "One-shot prompt file")
 	_ = f.Bool("write", false, "Compatibility flag; interactive writes and commands require confirmation")
 	yes := f.Bool("yes", false, "Skip confirmations for this session")
+	f.Usage = func() {
+		fmt.Fprintf(f.Output(), "Usage of %s:\n", name)
+		f.PrintDefaults()
+		if name == "carl" {
+			fmt.Fprintf(f.Output(), "Subcommands:\n  carl audit [--n 20]\n  %s\n", carlPerfUsage)
+		}
+	}
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -1729,7 +2276,7 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s := harnessSession{Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events}
+	s := harnessSession{Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events, Warnings: stderr}
 	j.Status = "running"
 	if err := writeJob(*j); err != nil {
 		return err

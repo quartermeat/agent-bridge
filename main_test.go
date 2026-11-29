@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,25 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCarlPerfDispatch(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	if err := runAs("/usr/local/bin/carl", []string{"perf", "--help"}); !errors.Is(err, flag.ErrHelp) {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"perf", "--n", "0"}, {"perf", "--n", "1001"}, {"perf", "extra"}, {"perf", "--session", "bad id"}} {
+		if err := runAs("carl", args); err == nil || !strings.Contains(err.Error(), "usage: carl perf") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if err := runAs("carl", []string{"perf", "--n", "5", "--session", "job-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "carl")); !os.IsNotExist(err) {
+		t.Fatalf("perf created state: %v", err)
+	}
+}
 
 func TestStartAndObserve(t *testing.T) {
 	tmp := t.TempDir()

@@ -1,0 +1,7 @@
+task: v1
+goal: Add private Carl event and performance logging across interactive and worker sessions.
+owns: [local_harness.go, local_harness_test.go, main.go, main_test.go, README.md, docs/OLLAMA-HARNESS.md, VERSION]
+avoid: [other files]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: deep
+detail: /home/quartermeat/worktrees/agent-bridge-carl-observability-fallback/docs/tasks/carl-observability-2026-11-29.md
