@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +24,12 @@ const (
 	explorerBurstMS      = 3000
 	explorerBurstsPerRun = 2 // the Harvester overheats after about 6-9 s
 	explorerVent         = 5 * time.Second
+	explorerParched      = 0.4 // below this, walk to a known Hydrobulb
+	explorerPlantReachM  = 60.0
+	explorerEatLimit     = 2
+	explorerEatBackoff   = 5 * time.Minute
+	explorerWalkLegs     = 12
+	explorerNoFood       = "no food on hotbar"
 )
 
 // Whole words only: "Build Base Core" and "explore" must not count as ore.
@@ -136,6 +143,12 @@ func explorerLowVitals(vitals map[string]float64) []string {
 }
 
 func (e *explorer) pressKey(ctx context.Context, key string) error {
+	if inputLocked() {
+		return errInputLocked
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return e.input(ctx, "key", map[string]any{"key": key, "hold_ms": float64(explorerKeyHoldMS)})
 }
 
@@ -148,14 +161,24 @@ func (e *explorer) survival(ctx context.Context, state map[string]json.RawMessag
 		e.hydration = -1
 	}
 	if len(explorerLowVitals(vitals)) == 0 {
-		e.foodFailed = false
+		e.foodFailed, e.eatFails, e.eatBackoffUntil = false, 0, time.Time{}
+		return nil
+	}
+	if e.now().Before(e.eatBackoffUntil) {
 		return nil
 	}
 	result := e.runRoutine(ctx, "eat", nil, "explorer")
-	if !result.OK {
-		return errors.New(result.Reason)
+	if result.OK {
+		e.eatFails = 0
+		return nil
 	}
-	return nil
+	if !inputLocked() && result.Reason != errExplorerDead.Error() && ctx.Err() == nil {
+		// After the limit, each further failure starts a new backoff.
+		if e.eatFails++; e.eatFails >= explorerEatLimit {
+			e.eatBackoffUntil = e.now().Add(explorerEatBackoff)
+		}
+	}
+	return errors.New(result.Reason)
 }
 
 // eat presses the hotbar food key once and re-checks the vitals.
@@ -183,10 +206,8 @@ func (e *explorer) eat(ctx context.Context) error {
 		return nil
 	}
 	e.actions["food did not restore vitals"]++
-	if !e.foodFailed { // one note per low-vitals episode
-		e.foodFailed = true
-		return e.note("actions-needed", fmt.Sprintf("Food key %s did not restore %s above %.0f%%", e.config.FoodKey, strings.Join(low, ", "), explorerVitalLow*100))
-	}
+	e.foodFailed = true
+	e.noteOnce("no-food", "actions-needed", fmt.Sprintf("No food on hotbar: key %s did not restore %s above %.0f%%. Put food on that slot", e.config.FoodKey, strings.Join(low, ", "), explorerVitalLow*100))
 	return nil
 }
 
@@ -195,7 +216,7 @@ func (e *explorer) eat(ctx context.Context) error {
 func (e *explorer) opportunistic(ctx context.Context, p explorerPoint) bool {
 	moved := false
 	if e.hydration >= 0 && e.hydration < explorerThirsty {
-		if plant, ok := e.nearestTarget(p, explorerIsPlant, 60); ok {
+		if plant, ok := e.thirstTarget(p); ok {
 			moved = true
 			if result := e.runRoutine(ctx, "gather_plant", map[string]any{"name": plant.Name}, "explorer"); !result.OK && ctx.Err() == nil {
 				e.logf("explorer routine gather_plant failed")
@@ -244,13 +265,97 @@ func (e *explorer) nearestTarget(p explorerPoint, match func(explorerActor) bool
 	return best, found
 }
 
+func explorerIsHydrobulb(a explorerActor) bool {
+	return explorerIsPlant(a) && strings.Contains(strings.ToLower(a.Class+" "+a.Name), "hydrobulb")
+}
+
+// thirstTarget picks a plant to gather. A parched player prefers Hydrobulbs,
+// including ones remembered in the map that are out of sight.
+func (e *explorer) thirstTarget(p explorerPoint) (explorerActor, bool) {
+	if e.hydration < explorerParched {
+		if a, ok := e.nearestTarget(p, explorerIsHydrobulb, explorerPlantReachM); ok {
+			return a, true
+		}
+		if a, ok := e.knownHydrobulb(p, ""); ok {
+			return a, true
+		}
+	}
+	return e.nearestTarget(p, explorerIsPlant, explorerPlantReachM)
+}
+
+// knownHydrobulb finds the closest untried Hydrobulb in map.jsonl that is not
+// in a dangerous cell, or the one called name.
+func (e *explorer) knownHydrobulb(p explorerPoint, name string) (explorerActor, bool) {
+	rows, err := e.mapQuery("", &p, e.grid.RadiusM, 1000)
+	if err != nil {
+		e.logf("explorer map read failed")
+		return explorerActor{}, false
+	}
+	// Filter after a nearest-first query of the whole map within the radius.
+	for _, row := range rows {
+		a := explorerActor{}
+		a.Name, _ = row["name"].(string)
+		a.Class, _ = row["class"].(string)
+		a.Kind, _ = row["kind"].(string)
+		a.Loc, _ = row["loc"].(explorerPoint)
+		if name != "" && a.Name != name || name == "" && e.tried[a.Name] || !explorerIsHydrobulb(a) {
+			continue
+		}
+		if c := e.grid.Cells[e.grid.closest(a.Loc)]; c != nil && c.dangerous() {
+			continue
+		}
+		return a, true
+	}
+	return explorerActor{}, false
+}
+
+// plantTarget resolves gather_plant's target from what is nearby, then the map.
+func (e *explorer) plantTarget(p explorerPoint, args map[string]any) (explorerActor, bool) {
+	if a, ok := e.routineTarget(p, explorerIsPlant, explorerPlantReachM, args); ok {
+		return a, true
+	}
+	name, _ := args["name"].(string)
+	return e.knownHydrobulb(p, name)
+}
+
+// walkTo covers distances longer than one move_to: it keeps going while each leg
+// gets closer, and tries up to detours sideways steps when one does not.
+func (e *explorer) walkTo(ctx context.Context, target explorerPoint, stopM float64, detours int, generation uint64) (bool, error) {
+	left, sign := math.Inf(1), 1.0
+	for range explorerWalkLegs {
+		if e.control.currentGeneration() != generation {
+			return false, errExplorerInterrupted
+		}
+		m, err := e.move(ctx, target, stopM)
+		if err != nil || m.reached {
+			return m.reached, err
+		}
+		if !m.located {
+			break
+		}
+		if d := explorerDistance(m.loc, target); left-d >= 3 {
+			left = d
+			continue
+		}
+		if detours == 0 {
+			break
+		}
+		detours--
+		if _, err := e.move(ctx, explorerDetour(m.loc, target, e.grid.CellM, sign), 2); err != nil {
+			return false, err
+		}
+		sign = -sign
+	}
+	return false, nil
+}
+
 // approach walks to a routine target and faces it.
 func (e *explorer) approach(ctx context.Context, a explorerActor, stopM float64) error {
-	m, err := e.move(ctx, a.Loc, stopM)
+	reached, err := e.walkTo(ctx, a.Loc, stopM, 0, e.control.currentGeneration())
 	if err != nil {
 		return err
 	}
-	if !m.reached {
+	if !reached {
 		e.actions["routine target unreachable"]++
 		return errors.New("target unreachable")
 	}
@@ -309,6 +414,9 @@ func (e *explorer) harvestNearestOre(ctx context.Context, ore explorerActor) err
 			return err
 		}
 		fire := min(remaining, explorerBurstMS*time.Millisecond)
+		if inputLocked() {
+			return errInputLocked
+		}
 		if err := e.input(ctx, "click", map[string]any{"button": float64(1), "hold_ms": float64(fire.Milliseconds())}); err != nil {
 			return err
 		}

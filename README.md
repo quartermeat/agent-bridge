@@ -111,19 +111,30 @@ agent-bridge explorer [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--cell-m
 
 It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is visited or blocked, or when `captain.stop` appears in the mailbox. Stopping during a move also sends the game `stop`. Remove `captain.stop` before the next run.
 
-**Exploring.** In autonomous mode (the default), more than five nearby building actors within 15 m triggers `exit_lander` before frontier travel. Manual mode idles until a routine is commanded. Home is `--home` (metres) or the player's starting position. The explorer sprints to the nearest unvisited cell, with slight randomness. If a move gets stuck or times out, it tries one cell to the side and then the target again; if that fails, the cell is marked blocked. If the game does not answer, nothing is marked and it retries after 5 s. If a move is cancelled in game, it waits 30 s before trying again; use `captain.stop` to stop it. The grid persists in `<state>/explorer/grid.json`. To change `--cell-m`, `--radius-m` or `--home`, use a new state directory or remove that file.
+**Exploring.** In autonomous mode (the default), being within 15 m of the starting hub's center (`BP_Hub_C`) counts as indoors, and `exit_lander` runs before frontier travel. After a successful exit this check stays off until the next death or `resume`. After 3 failed exits the explorer pauses and writes an `actions-needed` note: leave the lander by hand, then call `resume`. The explorer does not travel after a failed observation. Manual mode idles until a routine is commanded. Home is `--home` (metres) or the player's starting position. The explorer sprints to the nearest unvisited cell, with slight randomness. If a move gets stuck or times out, it tries one cell to the side and then the target again; if that fails, the cell is marked blocked. If the game does not answer, nothing is marked and it retries after 5 s. If a move is cancelled in game, it waits 30 s before trying again; use `captain.stop` to stop it. The grid persists in `<state>/explorer/grid.json`. To change `--cell-m`, `--radius-m` or `--home`, use a new state directory or remove that file.
 
 **Routines.** These are fixed sequences based on what worked for the Captain:
 
 | Routine | When | What it does |
 |---|---|---|
-| `exit_lander` | The start appears enclosed by buildings | Finds a nearby door, hatch, airlock, or exit, approaches it, presses `E`, and verifies departure. |
+| `exit_lander` | Within 15 m of the hub center | Opens the inner door with `E` at the starting hub's airlock (`BP_Airlock_StartingHUB`, or the nearest `CrCustomDoor`), steps into the chamber, faces away from the hub center, opens the outer door with `E` and walks forward for 5 s. It succeeds if the player ends more than 12 m from the hub center or the quest list changes. If the player already starts that far out, it does nothing. |
+| `recover_from_death` | The player is dead or the respawn screen is up | See **Death** below. Needs Crewmate mod 0.8.0. |
 | `look_around` | On operator request | Turns eight times and returns the union of nearby actors. |
 | `explore_frontier` | Autonomous travel or operator request | Attempts one grid cell and saves its outcome. |
 | `status_report` | On operator request | Reports vitals, location, quests, and the last five routine results. |
-| `eat` | Health, hydration or calories below 30% | Presses `--food-key` for 150 ms and re-checks. Put food on that hotbar slot first. |
-| `gather_plant` | Hydration below 60% and a Hydrobulb or plant is nearby | Walks to it, looks at it, presses `E` and checks the inventory. |
+| `eat` | Health, hydration or calories below 30% | Presses `--food-key` for 150 ms and re-checks. Put food on that hotbar slot first. After 2 failures in a row, the automatic reflex waits 5 minutes, and again after each further failure. "No food on hotbar" is noted once per run. |
+| `gather_plant` | Hydration below 60% and a Hydrobulb or plant is within 60 m; below 40%, Hydrobulbs come first | Walks to it, looks at it, presses `E` and checks the inventory. Below 40% with no Hydrobulb in sight, it walks to the closest one remembered in `map.jsonl`. |
 | `harvest_nearest_ore` | An open task in the active quest mentions ore and ore is within 25 m | Walks to the ore, looks at it, presses `1` for the Harvester and holds the left mouse button in 3 s bursts, with a 5 s vent after every two. It lasts at most `--harvest-seconds` (0 disables it), then checks inventory and quest progress. |
+
+**Death.** The explorer reads `dead` and `respawn_screen` from `player_state`, and watches `state.json` while a routine runs so that a death stops it. In autonomous mode, `recover_from_death` then:
+
+1. writes a `[death]` note with the location, likely cause, last vitals and nearest enemy;
+2. if the cause is `enemy`, marks the death cell and its eight neighbours as danger, so they are not picked as frontier cells for 20 minutes (this does not reroute paths, and recovery still walks to the death site);
+3. selects the lander respawn, at most once every 10 s;
+4. runs `exit_lander`;
+5. walks to the death location, then to each `death_site` drop within 50 m of it, presses `E` and notes the outcome.
+
+It gives up on the items if the site cannot be reached, or after 5 failed travel or pickup attempts. There is no limit on repeated deaths: each one starts a new recovery. The pending recovery is kept in memory only, so restarting the explorer forgets it unless the player is still dead. If the explorer starts while the player is dead, with no saved grid and no `--home`, it respawns first so the death location does not become home. In manual mode, run the routine yourself.
 
 Each ore or plant is tried once per run. Key and mouse input use the Captain's `xdotool` helper, which focuses the game window. The routines assume that no game menu is open.
 
@@ -159,7 +170,7 @@ A trigger:
 - if the game mailbox exists, sends `stop` and creates `input.lock` and `captain.stop` there;
 - shows a desktop notification.
 
-While locked, the `captain-mcp` and `explorer-mcp` key, click, pointer, and movement tools and the explorer's routines are refused. Read-only tools, including `screenshot` and the `status_report` routine, still work. A running explorer stays up and paused. A Captain loop that sees `captain.stop` exits.
+While locked, the `captain-mcp` and `explorer-mcp` key, click, pointer, and movement tools and the explorer's routines (including its respawn) are refused. Read-only tools, including `screenshot` and the `status_report` routine, still work. A running explorer stays up and paused. A Captain loop that sees `captain.stop` exits.
 
 The switch only covers agent-bridge input and `xdotool`. It does not block other programs that inject input in other ways.
 

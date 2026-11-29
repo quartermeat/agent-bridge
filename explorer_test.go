@@ -28,6 +28,8 @@ type explorerGame struct {
 	moveReply any
 	items     []float64
 	quests    []any
+	// hook, when set, may answer a call instead of the default game.
+	hook func(string, map[string]any) (any, bool)
 }
 
 func explorerShift(values *[]float64, fallback float64) float64 {
@@ -48,6 +50,11 @@ func (g *explorerGame) respond(name string, raw json.RawMessage) any {
 	_ = json.Unmarshal(raw, &args)
 	g.log = append(g.log, name)
 	g.args[name] = append(g.args[name], args)
+	if g.hook != nil {
+		if reply, ok := g.hook(name, args); ok {
+			return reply
+		}
+	}
 	switch name {
 	case "player_state":
 		h := explorerShift(&g.hydration, 100)

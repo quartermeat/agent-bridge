@@ -41,6 +41,20 @@ type explorerCell struct {
 	Y       int  `json:"y"`
 	Visited bool `json:"visited,omitempty"`
 	Blocked bool `json:"blocked,omitempty"`
+	// DangerUntil (unix seconds) keeps frontier travel away after a death.
+	DangerUntil int64 `json:"danger_until,omitempty"`
+}
+
+func (c *explorerCell) dangerous() bool { return c.DangerUntil > time.Now().Unix() }
+
+// waiting reports unexplored cells that are only temporarily closed by danger.
+func (g explorerGrid) waiting() bool {
+	for _, c := range g.Cells {
+		if !c.Visited && !c.Blocked && c.dangerous() {
+			return true
+		}
+	}
+	return false
 }
 
 type explorerGrid struct {
@@ -89,6 +103,13 @@ type explorer struct {
 	hydration                  float64 // fraction of max, or -1 if unknown
 	foodFailed, moving         bool
 	landerExited               bool
+	exitFails, eatFails        int
+	eatBackoffUntil            time.Time
+	died, observed             bool
+	pending                    *explorerDeath // death still being recovered from
+	lastRespawn                time.Time
+	aliveAt                    int64 // unix time the player was last seen alive
+	now                        func() time.Time
 	nearby                     []explorerActor
 	quests                     explorerQuests
 	lastSummary, lastProgress  time.Time
@@ -197,7 +218,7 @@ func (g explorerGrid) frontier(p explorerPoint, jitter func() float64) []*explor
 	}
 	var open []scored
 	for key, c := range g.Cells {
-		if !c.Visited && !c.Blocked {
+		if !c.Visited && !c.Blocked && !c.dangerous() {
 			open = append(open, scored{c, key, explorerDistance(g.point(c), p)})
 		}
 	}
@@ -235,7 +256,7 @@ func (g explorerGrid) closest(p explorerPoint) string {
 
 func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 	e := &explorer{config: cfg, seenNames: map[string]bool{}, seenClasses: map[string]bool{}, tried: map[string]bool{},
-		noted: map[string]bool{}, actions: map[string]int{}, hydration: -1, jitter: rand.Float64, pause: crewmatePause, logf: logf}
+		noted: map[string]bool{}, actions: map[string]int{}, hydration: -1, jitter: rand.Float64, pause: crewmatePause, now: time.Now, logf: logf}
 	e.call = func(ctx context.Context, name string, args json.RawMessage, timeout time.Duration) map[string]any {
 		return mailboxCallGame(ctx, cfg.Mailbox, name, args, timeout)
 	}
@@ -302,7 +323,7 @@ func (e *explorer) explore(ctx context.Context) error {
 	if err := e.loadMap(); err != nil {
 		return err
 	}
-	p, err := e.playerLocation(ctx)
+	p, err := e.startLocation(ctx)
 	if err != nil {
 		return err
 	}
@@ -339,13 +360,39 @@ func (e *explorer) explore(ctx context.Context) error {
 			e.control.workMu.Unlock()
 			continue
 		}
-		if p, err = e.stop(ctx, p); err != nil {
-			e.control.workMu.Unlock()
-			return err
+		if e.control.takeResumed() {
+			// The operator may have moved the player.
+			e.exitFails, e.landerExited = 0, false
+		}
+		e.observed = false
+		if !e.died && e.pending == nil {
+			if p, err = e.stop(ctx, p); err != nil {
+				e.control.workMu.Unlock()
+				return err
+			}
 		}
 		if ctx.Err() != nil {
 			e.control.workMu.Unlock()
 			break
+		}
+		if e.died || e.pending != nil {
+			out := e.runRoutine(ctx, "recover_from_death", nil, "explorer")
+			e.control.workMu.Unlock()
+			if !out.OK {
+				wait := explorerRetry
+				if out.Reason == errExplorerCancelled.Error() { // probably crew stop
+					wait = explorerYield
+				}
+				if e.pause(ctx, wait) != nil {
+					break
+				}
+			}
+			continue
+		}
+		if !e.observed {
+			// Without an observation the explorer may be dead or indoors.
+			e.control.workMu.Unlock()
+			continue
 		}
 		if !e.landerExited && e.indoor(p) {
 			out := e.runRoutine(ctx, "exit_lander", nil, "explorer")
@@ -359,6 +406,12 @@ func (e *explorer) explore(ctx context.Context) error {
 		}
 		if len(e.grid.frontier(p, e.jitter)) == 0 {
 			e.control.workMu.Unlock()
+			if e.grid.waiting() {
+				if e.pause(ctx, explorerYield) != nil {
+					break
+				}
+				continue
+			}
 			e.logf("explorer complete: %d cells", len(e.grid.Cells))
 			return nil
 		}
@@ -400,6 +453,10 @@ func (e *explorer) explore(ctx context.Context) error {
 // player's location afterwards (the previous one if the game is unavailable).
 func (e *explorer) stop(ctx context.Context, previous explorerPoint) (explorerPoint, error) {
 	p, err := e.observe(ctx)
+	if errors.Is(err, errExplorerDead) || e.died {
+		e.died = true
+		return previous, nil
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			e.logf("explorer observation failed")
@@ -407,6 +464,7 @@ func (e *explorer) stop(ctx context.Context, previous explorerPoint) (explorerPo
 		}
 		return previous, nil
 	}
+	e.observed = true
 	if !e.landerExited && e.indoor(p) {
 		return p, nil
 	}
@@ -487,7 +545,9 @@ func explorerDetour(from, target explorerPoint, cellM, sign float64) explorerPoi
 }
 
 func (e *explorer) tool(ctx context.Context, name string, args any, timeout time.Duration) (map[string]json.RawMessage, error) {
-	if inputAction(name) && inputLocked() {
+	// respawn is not a movement action, but the lock covers it too.
+	guarded := inputAction(name) || name == "respawn"
+	if guarded && inputLocked() {
 		return nil, errInputLocked
 	}
 	if args == nil {
@@ -498,7 +558,7 @@ func (e *explorer) tool(ctx context.Context, name string, args any, timeout time
 		return nil, err
 	}
 	var r map[string]any
-	if inputAction(name) {
+	if guarded {
 		r = inputGuardedAction(ctx, e.config.Mailbox, func(ctx context.Context) map[string]any { return e.call(ctx, name, b, timeout) })
 		if inputLocked() {
 			return nil, errInputLocked
@@ -552,11 +612,42 @@ func (e *explorer) playerState(ctx context.Context) (map[string]json.RawMessage,
 	if err != nil {
 		return nil, explorerPoint{}, err
 	}
+	if explorerIsDead(state) { // a dead player may have no location
+		return state, explorerPoint{}, errExplorerDead
+	}
 	p, ok := explorerPointFrom(state["loc"], 100)
 	if !ok {
 		return nil, p, errors.New("player location unavailable")
 	}
+	e.died, e.aliveAt = false, time.Now().Unix()
 	return state, p, nil
+}
+
+// startLocation is the player's position at startup. Without a saved grid or
+// --home, a dead player is respawned first so that death does not set home.
+func (e *explorer) startLocation(ctx context.Context) (explorerPoint, error) {
+	for {
+		p, err := e.playerLocation(ctx)
+		if !errors.Is(err, errExplorerDead) {
+			return p, err
+		}
+		e.died = true
+		if _, statErr := os.Stat(e.gridPath()); statErr == nil || e.config.Home != nil {
+			return p, nil
+		}
+		if e.control.autonomous() {
+			state, err := e.tool(ctx, "player_state", nil, crewmateToolTimeout)
+			if err == nil && explorerIsDead(state) {
+				e.onDeath(state)
+				if err := e.respawn(ctx); err != nil && ctx.Err() == nil {
+					e.logf("explorer respawn failed")
+				}
+			}
+		}
+		if err := e.pause(ctx, explorerRetry); err != nil {
+			return p, err
+		}
+	}
 }
 
 func (e *explorer) playerLocation(ctx context.Context) (explorerPoint, error) {

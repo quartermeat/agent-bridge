@@ -14,7 +14,7 @@ import (
 
 func TestRoutineRegistryAndLogging(t *testing.T) {
 	e := explorerHarness(t, &explorerGame{})
-	for _, name := range []string{"exit_lander", "look_around", "eat", "gather_plant", "harvest_nearest_ore", "explore_frontier", "status_report"} {
+	for _, name := range []string{"exit_lander", "look_around", "eat", "gather_plant", "harvest_nearest_ore", "explore_frontier", "status_report", "recover_from_death"} {
 		if _, ok := explorerRoutine(name); !ok {
 			t.Fatalf("missing %s", name)
 		}
@@ -26,59 +26,6 @@ func TestRoutineRegistryAndLogging(t *testing.T) {
 	b, err := os.ReadFile(e.routinesPath())
 	if err != nil || !strings.Contains(string(b), `"by":"crewmate"`) {
 		t.Fatalf("log %s %v", b, err)
-	}
-}
-func TestRoutineExitLanderCandidateAndFallback(t *testing.T) {
-	cases := []struct {
-		name     string
-		actors   []any
-		want     string
-		attempts float64
-	}{
-		{"nearest", []any{explorerTestActor("BP_Door_C", "door-near", "building", 8, 0), explorerTestActor("BP_Hatch_C", "hatch-far", "building", 15, 0)}, "door-near", 1},
-		{"fallback", []any{explorerTestActor("BP_Door_C", "door-short", "building", 2, 0), explorerTestActor("BP_Hatch_C", "hatch-next", "building", 9, 0)}, "hatch-next", 2},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			g := &explorerGame{actors: tc.actors}
-			e := explorerHarness(t, g)
-			r := e.runRoutine(explorerTestContext(t), "exit_lander", nil, "operator")
-			if !r.OK || r.Evidence["candidate"] != tc.want {
-				t.Fatalf("result %+v", r)
-			}
-			moves := g.calls("move_to")
-			if len(moves) != int(tc.attempts) || moves[0]["stop_m"] != 1.5 || moves[0]["timeout_s"] != 20.0 {
-				t.Fatalf("moves %+v", moves)
-			}
-			if !strings.Contains(g.sequence("key"), "key e/150") {
-				t.Fatal("E not pressed")
-			}
-		})
-	}
-}
-func TestRoutineExitLanderStuckProbe(t *testing.T) {
-	g := &explorerGame{actors: []any{explorerTestActor("BP_Door_C", "door", "building", 8, 0)}, stuck: true}
-	e := explorerHarness(t, g)
-	r := e.runRoutine(explorerTestContext(t), "exit_lander", nil, "explorer")
-	if r.OK || r.Reason != "exit not confirmed" {
-		t.Fatal(r)
-	}
-	if len(g.calls("turn")) == 0 || len(g.calls("move")) == 0 || len(g.calls("move_to")) != 2 {
-		t.Fatalf("probe %s", g.sequence("move_to", "turn", "move"))
-	}
-}
-func TestExplorerIndoorPolicy(t *testing.T) {
-	e := explorerHarness(t, &explorerGame{})
-	p := explorerPoint{}
-	for i := range 6 {
-		e.nearby = append(e.nearby, explorerActor{Name: string(rune('a' + i)), Kind: "building", Loc: p})
-	}
-	if !e.indoor(p) {
-		t.Fatal("did not select exit indoors")
-	}
-	e.nearby = e.nearby[:5]
-	if e.indoor(p) {
-		t.Fatal("selected exit outdoors")
 	}
 }
 func TestExplorerControlOpsAndPeerUID(t *testing.T) {

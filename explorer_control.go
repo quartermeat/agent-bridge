@@ -22,6 +22,30 @@ type explorerControl struct {
 	paused     bool
 	running    string
 	generation uint64
+	resumed    bool
+}
+
+func (c *explorerControl) currentGeneration() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.generation
+}
+
+// pauseSelf is a pause the explorer decides on; only the operator resumes it.
+func (c *explorerControl) pauseSelf() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.paused = true
+	c.generation++
+}
+
+// takeResumed reports, once, that the operator resumed the explorer.
+func (c *explorerControl) takeResumed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.resumed
+	c.resumed = false
+	return v
 }
 
 func (c *explorerControl) autonomous() bool {
@@ -162,6 +186,7 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 		}
 		if op == "resume" {
 			e.control.paused = false
+			e.control.resumed = true
 			e.control.generation++
 		}
 		response := map[string]any{"ok": true, "mode": e.control.mode, "paused": e.control.paused}
