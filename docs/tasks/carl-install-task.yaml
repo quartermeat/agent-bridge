@@ -1,0 +1,7 @@
+task: v1
+goal: Install reviewed Carl v0.35.0 user binary atomically while preserving the running process.
+owns: [VERSION, docs/tasks/carl-install-report-2026-11-29.md, /home/quartermeat/.local/bin/carl]
+avoid: [source code, running process]
+checks: ["go build", "carl perf --n 1", "sha256sum", "ps -p 2210819"]
+complexity: quick
+detail: /home/quartermeat/worktrees/agent-bridge-carl-install/docs/tasks/carl-install-2026-11-29.md
