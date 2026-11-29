@@ -1,0 +1,7 @@
+task: v1
+goal: Read VERSION and write a concise Carl EPM smoke report.
+owns: [docs/tasks/carl-smoke-report-2026-11-29.md]
+avoid: [source code, commands, other files]
+checks: ["read VERSION", "write report"]
+complexity: quick
+detail: /home/quartermeat/worktrees/agent-bridge-carl-smoke/docs/tasks/carl-smoke-2026-11-29.md

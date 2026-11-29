@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.35.2 Spawned Carl logging and EPM smoke (2026-11-29)
+
+The reviewed bridge binary was installed at `~/.local/bin/agent-bridge` after backup and hash verification, without restarting existing services or Carl. A live `--agent carl --role epm` document job produced correlated private `events.jsonl` and `turns.jsonl` records; `carl perf --session JOB_ID` reported one completed turn. The job wrote a report but violated its no-command instruction and missed requested content and final YAML. See `docs/tasks/carl-smoke-review-2026-11-29.md`. Carl needs stronger EPM job enforcement and result validation.
+
 ## v0.35.1 Carl binary installation (2026-11-29)
 
 The reviewed v0.35.0 Carl binary was installed at `~/.local/bin/carl` after a backup and hash verification. The existing interactive Carl process was left running; it retains its older binary until relaunched. `carl perf --n 1` on the installed binary returned valid JSON. The bridge sandbox blocked direct installation, so a separate host worker completed it. See the install task and reports in `docs/tasks/`. The `agent-bridge` binary still needs the same update for spawned Carl jobs.
