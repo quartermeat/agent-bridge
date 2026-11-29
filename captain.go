@@ -18,9 +18,14 @@ import (
 const captainInstructions = "You are the Captain playing StarRupture through the captain tools. Play well and safely. Observe the world, decide, and act. Prefer crewmate lookups over guessing; record every crewmate gap with note. Keep chat narration short. Never quit the game, change settings, or open menus that leave the world unless the goal requires it. Never save over or delete saves. Yield to human input."
 
 func captainCommand(args []string) error {
+	if err := os.Chdir(os.Getenv("HOME")); err != nil {
+		log.Printf("captain cwd recovery failed: %v", err)
+		return err
+	}
 	f := flag.NewFlagSet("captain", flag.ContinueOnError)
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
 	goal := f.String("goal", "Explore and make progress in StarRupture", "Standing goal")
+	goalFile := f.String("goal-file", "", "Path to live standing goal")
 	turns := f.Int("turns", 0, "Maximum turns (0 means unlimited)")
 	notes := f.String("notes", "", "Captain notes file")
 	interval := f.Duration("interval", 5*time.Second, "Minimum gap between turns")
@@ -29,7 +34,7 @@ func captainCommand(args []string) error {
 		return err
 	}
 	if f.NArg() != 0 || *turns < 0 || *interval < 0 {
-		return errors.New("usage: agent-bridge captain [--mailbox DIR] [--goal TEXT] [--turns N] [--notes PATH] [--interval DURATION] [--state-dir DIR]")
+		return errors.New("usage: agent-bridge captain [--mailbox DIR] [--goal TEXT] [--goal-file PATH] [--turns N] [--notes PATH] [--interval DURATION] [--state-dir DIR]")
 	}
 	if *mailbox == "" {
 		var err error
@@ -46,11 +51,11 @@ func captainCommand(args []string) error {
 		}
 	}
 	if *notes == "" {
-		*notes = filepath.Join(*stateDir, "captain", "notes.md")
+		*notes = defaultCaptainNotes(*stateDir)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return runCaptain(ctx, *mailbox, *stateDir, *notes, *goal, *turns, *interval, log.Printf)
+	return runCaptain(ctx, *mailbox, *stateDir, *notes, *goal, *turns, *interval, log.Printf, *goalFile)
 }
 
 func captainMCPConfig(self, mailbox, notes, stateDir string) string {
@@ -61,6 +66,10 @@ func captainMCPConfig(self, mailbox, notes, stateDir string) string {
 }
 
 func newCaptainClaude(mailbox, stateDir, notes string) (*voiceClaude, error) {
+	workDir := filepath.Join(stateDir, "captain")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		return nil, err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -68,13 +77,14 @@ func newCaptainClaude(mailbox, stateDir, notes string) (*voiceClaude, error) {
 	c := newVoiceClaude()
 	c.stateErr = nil
 	c.statePath = filepath.Join(stateDir, "captain", "claude-session-id")
+	c.workDir = workDir
 	c.timeout = 6 * time.Minute
 	c.commandArgs = []string{"-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config=" + captainMCPConfig(self, mailbox, notes, stateDir), "--tools=", "--allowed-tools=mcp__captain__*", "--permission-mode", "dontAsk", "--append-system-prompt", captainInstructions}
 	return c, nil
 }
 
-func runCaptain(ctx context.Context, mailbox, stateDir, notes, goal string, maxTurns int, interval time.Duration, logf func(string, ...any)) error {
-	defer captainStreamEmit(stateDir, captainStreamTurn(stateDir), "stop", "Captain stopped")
+func runCaptain(ctx context.Context, mailbox, stateDir, notes, goal string, maxTurns int, interval time.Duration, logf func(string, ...any), goalFiles ...string) error {
+	defer func() { captainStreamEmit(stateDir, captainStreamTurn(stateDir), "stop", "Captain stopped") }()
 	claude, err := newCaptainClaude(mailbox, stateDir, notes)
 	if err != nil {
 		captainStreamEmit(stateDir, 0, "error", err.Error())
@@ -116,7 +126,16 @@ func runCaptain(ctx context.Context, mailbox, stateDir, notes, goal string, maxT
 		turnStart := time.Now()
 		captainStreamSetTurn(stateDir, turn)
 		captainStreamEmit(stateDir, turn, "turn_start", "Turn started")
-		prompt := fmt.Sprintf("Turn %d. Standing goal: %s. Elapsed time: %s. Observe, decide, act, then end the turn with one short log line.", turn, goal, time.Since(started).Round(time.Second))
+		turnGoal := goal
+		if len(goalFiles) > 0 && goalFiles[0] != "" {
+			if b, err := os.ReadFile(goalFiles[0]); err == nil && len(b) <= 4096 && strings.TrimSpace(string(b)) != "" {
+				turnGoal = strings.TrimSpace(string(b))
+			}
+		}
+		prompt := fmt.Sprintf("Turn %d. Standing goal: %s. Elapsed time: %s. Observe, decide, act, then end the turn with one short log line. Use hold_ms ≥120 for keys; Escape closes UIs.", turn, turnGoal, time.Since(started).Round(time.Second))
+		if learned, err := readGameNotes(notes, "", 40, 6<<10); err == nil && learned != "" {
+			prompt += "\nWhat we've learned so far:\n" + learned
+		}
 		logf("captain turn %d start", turn)
 		final, err := claude.Reply(ctx, prompt)
 		if err != nil {

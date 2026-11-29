@@ -23,7 +23,8 @@ const (
 		"Answer from the game tools: call them for any fact about the game, player, drone, or surroundings. " +
 		"Never invent state. Say when a tool fails. Replies must be short: at most four console lines, " +
 		"about 100 columns each, plain text, no markdown. You cannot act in the world yet; say so if asked. " +
-		"Convert Unreal centimetres to metres. Questions from the captain (from=\"captain\") are from another agent; answer tersely with exact numbers."
+		"Check game_notes for learned facts (controls, locations, recipes) before saying you don't know. " +
+		"Convert Unreal centimetres to metres. Questions from the captain (from=\"captain\") are from another agent; be concise, numbers first, and cap replies at about 1200 characters."
 )
 
 type crewmateSay struct {
@@ -106,14 +107,19 @@ func defaultCrewmateMailbox() (string, error) {
 }
 
 func crewmateCommand(args []string) error {
+	if err := os.Chdir(os.Getenv("HOME")); err != nil {
+		log.Printf("crewmate cwd recovery failed: %v", err)
+		return err
+	}
 	f := flag.NewFlagSet("crewmate", flag.ContinueOnError)
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
 	stateDir := f.String("state-dir", "", "Bridge state directory")
+	notes := f.String("notes", "", "Shared Captain notes file")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
-		return errors.New("usage: agent-bridge crewmate [--mailbox DIR] [--state-dir DIR]")
+		return errors.New("usage: agent-bridge crewmate [--mailbox DIR] [--state-dir DIR] [--notes PATH]")
 	}
 	if *mailbox == "" {
 		var err error
@@ -129,10 +135,17 @@ func crewmateCommand(args []string) error {
 			return err
 		}
 	}
-	return runCrewmate(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf)
+	if *notes == "" {
+		*notes = defaultCaptainNotes(*stateDir)
+	}
+	return runCrewmate(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf, *notes)
 }
 
-func newCrewmateClaude(mailbox, stateDir string) (*voiceClaude, error) {
+func newCrewmateClaude(mailbox, stateDir string, notesPath ...string) (*voiceClaude, error) {
+	workDir := filepath.Join(stateDir, "crewmate")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		return nil, err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -140,26 +153,31 @@ func newCrewmateClaude(mailbox, stateDir string) (*voiceClaude, error) {
 	c := newVoiceClaude()
 	c.stateErr = nil
 	c.statePath = filepath.Join(stateDir, "crewmate", "claude-session-id")
+	c.workDir = workDir
+	notes := defaultCaptainNotes(stateDir)
+	if len(notesPath) > 0 && notesPath[0] != "" {
+		notes = notesPath[0]
+	}
 	c.commandArgs = []string{"-p", "--output-format", "json", "--strict-mcp-config",
-		"--mcp-config=" + crewmateMCPConfig(self, mailbox), "--tools=",
+		"--mcp-config=" + crewmateMCPConfig(self, mailbox, notes), "--tools=",
 		"--allowed-tools=mcp__crewmate__*", "--permission-mode", "dontAsk",
 		"--append-system-prompt", crewmateInstructions}
 	return c, nil
 }
 
-func crewmateMCPConfig(self, mailbox string) string {
+func crewmateMCPConfig(self, mailbox, notes string) string {
 	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"crewmate": map[string]any{
-		"type": "stdio", "command": self, "args": []string{"crewmate-mcp", "--mailbox", mailbox},
+		"type": "stdio", "command": self, "args": []string{"crewmate-mcp", "--mailbox", mailbox, "--notes", notes},
 	}}})
 	return string(b)
 }
 
-func runCrewmate(ctx context.Context, mailbox, stateDir string, interval time.Duration, logf func(string, ...any)) error {
-	claude, err := newCrewmateClaude(mailbox, stateDir)
+func runCrewmate(ctx context.Context, mailbox, stateDir string, interval time.Duration, logf func(string, ...any), notesPath ...string) error {
+	claude, err := newCrewmateClaude(mailbox, stateDir, notesPath...)
 	if err != nil {
 		return err
 	}
-	captainClaude, err := newCrewmateClaude(mailbox, stateDir)
+	captainClaude, err := newCrewmateClaude(mailbox, stateDir, notesPath...)
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,7 @@ type voiceClaude struct {
 	mcpConfig string
 	bin       string
 	statePath string
+	workDir   string
 	stateErr  error
 	sessionID string
 	loaded    bool
@@ -180,6 +181,7 @@ func (c *voiceClaude) args(session string) []string {
 // argv, and stderr is discarded because it can echo user text.
 func (c *voiceClaude) run(ctx context.Context, transcript, session string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, c.bin, c.args(session)...)
+	cmd.Dir = c.workDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second

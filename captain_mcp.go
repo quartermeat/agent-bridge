@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -11,9 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -26,10 +27,13 @@ var captainTools = append(append([]crewmateTool(nil), crewmateTools...), []crewm
 	{"jump", "Jump with the local pawn.", crewmateSchema(nil)},
 	{"stop", "Cancel movement and stop the local pawn.", crewmateSchema(nil)},
 	{"action_status", "Read the active action and local position.", crewmateSchema(nil)},
+	{"wait", "Let game time pass for up to 30 seconds.", crewmateSchema(map[string]any{"seconds": map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 30}}, "seconds")},
 	{"screenshot", "Capture the StarRupture game window.", crewmateSchema(nil)},
 	{"key", "Send one allowed key to the game window.", crewmateSchema(map[string]any{"key": map[string]any{"type": "string"}, "hold_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 3000}}, "key")},
 	{"click", "Click a mouse button in the game window.", crewmateSchema(map[string]any{"button": map[string]any{"type": "integer", "minimum": 1, "maximum": 5}, "hold_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 3000}}, "button")},
 	{"mouse_look", "Move the mouse relative to its position.", crewmateSchema(map[string]any{"dx": map[string]any{"type": "integer", "minimum": -2000, "maximum": 2000}, "dy": map[string]any{"type": "integer", "minimum": -2000, "maximum": 2000}}, "dx", "dy")},
+	{"move_mouse", "Move to pixel coordinates in the most recent screenshot.", crewmateSchema(map[string]any{"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}}, "x", "y")},
+	{"click_at", "Click pixel coordinates in the most recent screenshot.", crewmateSchema(map[string]any{"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"}, "button": map[string]any{"type": "integer", "minimum": 1, "maximum": 5}, "hold_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 3000}}, "x", "y")},
 	{"ask_crewmate", "Ask the read-only crewmate for a factual lookup.", crewmateSchema(map[string]any{"question": map[string]any{"type": "string", "minLength": 1, "maxLength": 2000}}, "question")},
 	{"note", "Append a Captain note.", crewmateSchema(map[string]any{"text": map[string]any{"type": "string", "minLength": 1}, "kind": map[string]any{"type": "string", "enum": []string{"crewmate-gap", "bug", "idea", "progress"}}}, "text", "kind")},
 }...)
@@ -62,15 +66,27 @@ func captainMCPCommand(args []string) error {
 }
 
 func serveCaptainMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes string, runner captainCommandRunner, stateDirs ...string) error {
+	frame := &captainFrame{}
+	var inputMu sync.Mutex
 	return serveMailboxMCP(ctx, in, out, mailbox, "captain", captainTools, func(ctx context.Context, name string, raw json.RawMessage) map[string]any {
 		if len(stateDirs) > 0 && stateDirs[0] != "" {
 			captainStreamEmit(stateDirs[0], captainStreamTurn(stateDirs[0]), "tool", captainToolSummary(name, raw))
 		}
-		return captainCall(ctx, mailbox, notes, runner, name, raw)
+		if name == "screenshot" || name == "key" || name == "click" || name == "mouse_look" || name == "move_mouse" || name == "click_at" {
+			inputMu.Lock()
+			defer inputMu.Unlock()
+		}
+		return captainCall(ctx, mailbox, notes, runner, frame, name, raw)
 	})
 }
 
-func captainCall(ctx context.Context, mailbox, notes string, runner captainCommandRunner, name string, raw json.RawMessage) map[string]any {
+type captainFrame struct {
+	id               string
+	width, height    int
+	windowW, windowH int
+}
+
+func captainCall(ctx context.Context, mailbox, notes string, runner captainCommandRunner, frame *captainFrame, name string, raw json.RawMessage) map[string]any {
 	var args map[string]any
 	if json.Unmarshal(raw, &args) != nil {
 		return crewmateToolText("invalid arguments", true)
@@ -78,8 +94,19 @@ func captainCall(ctx context.Context, mailbox, notes string, runner captainComma
 	switch name {
 	case "snapshot":
 		return crewmateSnapshot(mailbox)
-	case "game_state", "player_state", "inventory", "drone_state", "nearby", "find", "inspect":
+	case "game_notes":
+		return gameNotesCall(notes, raw)
+	case "game_state", "player_state", "inventory", "containers", "quests", "bindings", "drone_state", "nearby", "find", "inspect":
 		return crewmateCallGame(ctx, mailbox, name, raw)
+	case "wait":
+		seconds, ok := args["seconds"].(float64)
+		if !ok || seconds <= 0 || seconds > 30 {
+			return crewmateToolText("invalid seconds", true)
+		}
+		if err := crewmatePause(ctx, time.Duration(seconds*float64(time.Second))); err != nil {
+			return crewmateToolText("wait interrupted", true)
+		}
+		return crewmateToolText("ok", false)
 	case "move", "move_to", "turn", "look_at", "jump", "stop", "action_status":
 		timeout, err := captainActionTimeout(name, args)
 		if err != nil {
@@ -87,13 +114,14 @@ func captainCall(ctx context.Context, mailbox, notes string, runner captainComma
 		}
 		return mailboxCallGame(ctx, mailbox, name, raw, timeout)
 	case "screenshot":
-		b, err := captainScreenshot(ctx, runner)
+		b, err := captainScreenshot(ctx, runner, frame)
 		if err != nil {
 			return crewmateToolText(err.Error(), true)
 		}
-		return map[string]any{"content": []any{map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString(b), "mimeType": "image/png"}}, "isError": false}
-	case "key", "click", "mouse_look":
-		if err := captainInput(ctx, runner, name, args); err != nil {
+		dims, _ := json.Marshal(map[string]int{"width": frame.width, "height": frame.height, "window_w": frame.windowW, "window_h": frame.windowH})
+		return map[string]any{"content": []any{map[string]string{"type": "text", "text": string(dims)}, map[string]string{"type": "image", "data": base64.StdEncoding.EncodeToString(b), "mimeType": "image/png"}}, "isError": false}
+	case "key", "click", "mouse_look", "move_mouse", "click_at":
+		if err := captainInput(ctx, runner, frame, name, args); err != nil {
 			return crewmateToolText(err.Error(), true)
 		}
 		return crewmateToolText("ok", false)
@@ -162,13 +190,27 @@ func captainWindow(ctx context.Context, run captainCommandRunner) (string, error
 	return "", errors.New("StarRupture window not found")
 }
 
-func captainScreenshot(ctx context.Context, run captainCommandRunner) ([]byte, error) {
+func captainScreenshot(ctx context.Context, run captainCommandRunner, frame *captainFrame) ([]byte, error) {
+	*frame = captainFrame{}
 	id, err := captainWindow(ctx, run)
 	if err != nil {
 		return nil, err
 	}
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	geometry, err := run(c, nil, "xdotool", "getwindowgeometry", id)
+	if err != nil {
+		return nil, errors.New("game window geometry failed")
+	}
+	var windowW, windowH int
+	for _, line := range strings.Split(string(geometry), "\n") {
+		if _, err := fmt.Sscanf(strings.TrimSpace(line), "Geometry: %dx%d", &windowW, &windowH); err == nil {
+			break
+		}
+	}
+	if windowW <= 0 || windowH <= 0 {
+		return nil, errors.New("invalid game window geometry")
+	}
 	b, err := run(c, nil, "import", "-window", id, "png:-")
 	if err != nil {
 		return nil, errors.New("game screenshot failed")
@@ -183,12 +225,56 @@ func captainScreenshot(ctx context.Context, run captainCommandRunner) ([]byte, e
 	if len(b) == 0 || len(b) > 16<<20 {
 		return nil, errors.New("invalid resized screenshot")
 	}
+	if len(b) < 24 || string(b[:8]) != "\x89PNG\r\n\x1a\n" || string(b[12:16]) != "IHDR" {
+		return nil, errors.New("invalid resized screenshot")
+	}
+	width, height := binary.BigEndian.Uint32(b[16:20]), binary.BigEndian.Uint32(b[20:24])
+	if width == 0 || height == 0 || width > 10000 || height > 10000 {
+		return nil, errors.New("invalid resized screenshot")
+	}
+	*frame = captainFrame{id: id, width: int(width), height: int(height), windowW: windowW, windowH: windowH}
 	return b, nil
 }
 
-var captainKeyName = regexp.MustCompile(`^(?:[a-zA-Z0-9]|space|Return|Escape|Tab|shift|ctrl|F(?:[1-9]|1[0-2])|Up|Down|Left|Right)$`)
+func captainKey(key string) (string, bool) {
+	parts := strings.Split(strings.ToLower(key), "+")
+	if len(parts) > 2 {
+		return "", false
+	}
+	base := parts[len(parts)-1]
+	if len(parts) == 2 {
+		if parts[0] == "ctrl" && len(base) == 1 && base[0] >= 'a' && base[0] <= 'z' {
+			return "ctrl+" + base, true
+		}
+		if parts[0] != "shift" {
+			return "", false
+		}
+		if base == "shift" || base == "ctrl" {
+			return "", false
+		}
+	}
+	var symbol string
+	if len(base) == 1 && (base[0] >= 'a' && base[0] <= 'z' || base[0] >= '0' && base[0] <= '9') {
+		symbol = base
+	}
+	if strings.HasPrefix(base, "f") {
+		if n, err := strconv.Atoi(base[1:]); err == nil && n >= 1 && n <= 12 {
+			symbol = "F" + strconv.Itoa(n)
+		}
+	}
+	if symbol == "" {
+		symbol = map[string]string{"space": "space", "return": "Return", "enter": "Return", "backspace": "BackSpace", "delete": "Delete", "home": "Home", "end": "End", "page_up": "Page_Up", "page_down": "Page_Down", "grave": "grave", "escape": "Escape", "tab": "Tab", "shift": "Shift_L", "ctrl": "Control_L", "up": "Up", "down": "Down", "left": "Left", "right": "Right"}[base]
+	}
+	if symbol == "" {
+		return "", false
+	}
+	if len(parts) == 2 {
+		return "shift+" + symbol, true
+	}
+	return symbol, true
+}
 
-func captainInput(ctx context.Context, run captainCommandRunner, name string, args map[string]any) error {
+func captainInput(ctx context.Context, run captainCommandRunner, frame *captainFrame, name string, args map[string]any) error {
 	var command []string
 	hold := 0
 	if v, ok := args["hold_ms"]; ok {
@@ -201,26 +287,30 @@ func captainInput(ctx context.Context, run captainCommandRunner, name string, ar
 	switch name {
 	case "key":
 		key, _ := args["key"].(string)
-		if !captainKeyName.MatchString(key) {
+		key, valid := captainKey(key)
+		if !valid {
 			return errors.New("invalid key")
 		}
-		if key == "shift" {
-			key = "Shift_L"
-		}
-		if key == "ctrl" {
-			key = "Control_L"
+		if hold == 0 {
+			hold = 120
 		}
 		if hold > 0 {
 			command = []string{"keydown", key}
 		} else {
 			command = []string{"key", key}
 		}
-	case "click":
-		button, ok := args["button"].(float64)
+	case "click", "click_at":
+		button := 1.0
+		if v, exists := args["button"]; exists {
+			button, _ = v.(float64)
+		} else if name == "click" {
+			return errors.New("invalid button")
+		}
+		ok := button != 0
 		if !ok || button < 1 || button > 5 || button != float64(int(button)) {
 			return errors.New("invalid button")
 		}
-		if hold > 0 {
+		if hold > 0 || name == "click_at" {
 			command = []string{"mousedown", strconv.Itoa(int(button))}
 		} else {
 			command = []string{"click", strconv.Itoa(int(button))}
@@ -232,25 +322,50 @@ func captainInput(ctx context.Context, run captainCommandRunner, name string, ar
 			return errors.New("invalid mouse delta")
 		}
 		command = []string{"mousemove_relative", "--", strconv.Itoa(int(dx)), strconv.Itoa(int(dy))}
+	case "move_mouse":
+		command = []string{"mousemove"}
 	}
 	id, err := captainWindow(ctx, run)
 	if err != nil {
 		return err
+	}
+	if name == "move_mouse" || name == "click_at" {
+		if frame == nil || frame.id == "" || frame.id != id {
+			return errors.New("screenshot required before pointer input")
+		}
+		x, okx := args["x"].(float64)
+		y, oky := args["y"].(float64)
+		if !okx || !oky || x != float64(int(x)) || y != float64(int(y)) || x < 0 || y < 0 || x >= float64(frame.width) || y >= float64(frame.height) {
+			return errors.New("invalid screenshot coordinates")
+		}
 	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second+time.Duration(hold)*time.Millisecond)
 	defer cancel()
 	if _, err = run(c, nil, "xdotool", "windowactivate", "--sync", id); err != nil {
 		return errors.New("game window activation failed")
 	}
+	if name == "move_mouse" || name == "click_at" {
+		x := int(args["x"].(float64)) * frame.windowW / frame.width
+		y := int(args["y"].(float64)) * frame.windowH / frame.height
+		if _, err = run(c, nil, "xdotool", "mousemove", "--window", id, strconv.Itoa(x), strconv.Itoa(y)); err != nil {
+			return errors.New("game pointer movement failed")
+		}
+		if name == "move_mouse" {
+			return nil
+		}
+	}
 	if _, err = run(c, nil, "xdotool", command...); err != nil {
 		return errors.New("game input failed")
 	}
-	if hold > 0 {
+	if hold > 0 || name == "click_at" {
 		up := "keyup"
-		if name == "click" {
+		if name == "click" || name == "click_at" {
 			up = "mouseup"
 		}
-		pauseErr := crewmatePause(c, time.Duration(hold)*time.Millisecond)
+		var pauseErr error
+		if hold > 0 {
+			pauseErr = crewmatePause(c, time.Duration(hold)*time.Millisecond)
+		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer releaseCancel()
 		if _, err = run(releaseCtx, nil, "xdotool", up, command[1]); err != nil {

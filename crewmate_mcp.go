@@ -39,6 +39,9 @@ var crewmateTools = []crewmateTool{
 	{"game_state", "Read the map, game state, time, weather, player and enemy counts.", crewmateSchema(nil)},
 	{"player_state", "Read local player position, movement, attributes, condition and equipment.", crewmateSchema(map[string]any{"index": map[string]any{"type": "integer", "minimum": 0, "default": 0}})},
 	{"inventory", "Read local player inventory items and counts.", crewmateSchema(nil)},
+	{"containers", "Read nearby storage containers and contents.", crewmateSchema(map[string]any{"radius_m": map[string]any{"type": "number", "exclusiveMinimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1}})},
+	{"quests", "Read active quest objectives and progress.", crewmateSchema(nil)},
+	{"bindings", "Read game input bindings.", crewmateSchema(map[string]any{"filter": map[string]any{"type": "string"}})},
 	{"drone_state", "Read all floating drones, owners, transforms and active pawn status.", crewmateSchema(nil)},
 	{"nearby", "Find interesting actors near the player, sorted by distance.", crewmateSchema(map[string]any{
 		"radius_m": map[string]any{"type": "number", "exclusiveMinimum": 0, "default": 50},
@@ -48,27 +51,58 @@ var crewmateTools = []crewmateTool{
 	{"inspect", "Read one object's reflected properties at depth one.", crewmateSchema(map[string]any{
 		"object": map[string]any{"type": "string", "minLength": 1}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 500, "default": 120}}, "object")},
 	{"snapshot", "Read the latest cached game state and its age, plus mod version.", crewmateSchema(nil)},
+	{"game_notes", "Read shared learned facts; optionally filter lines case-insensitively.", crewmateSchema(map[string]any{"query": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}})},
 }
 
 func crewmateMCPCommand(args []string) error {
 	f := flag.NewFlagSet("crewmate-mcp", flag.ContinueOnError)
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
+	notes := f.String("notes", "", "Shared Captain notes file")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 || *mailbox == "" {
-		return errors.New("usage: agent-bridge crewmate-mcp --mailbox DIR")
+		return errors.New("usage: agent-bridge crewmate-mcp --mailbox DIR [--notes PATH]")
 	}
-	return serveCrewmateMCP(context.Background(), os.Stdin, os.Stdout, *mailbox)
+	if *notes == "" {
+		stateDir, err := root()
+		if err != nil {
+			return err
+		}
+		*notes = defaultCaptainNotes(stateDir)
+	}
+	return serveCrewmateMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes)
 }
 
-func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox string) error {
+func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox string, notesPath ...string) error {
+	notes := ""
+	if len(notesPath) > 0 {
+		notes = notesPath[0]
+	}
 	return serveMailboxMCP(ctx, in, out, mailbox, "crewmate", crewmateTools, func(ctx context.Context, name string, args json.RawMessage) map[string]any {
 		if name == "snapshot" {
 			return crewmateSnapshot(mailbox)
 		}
+		if name == "game_notes" {
+			return gameNotesCall(notes, args)
+		}
 		return crewmateCallGame(ctx, mailbox, name, args)
 	})
+}
+
+func gameNotesCall(path string, raw json.RawMessage) map[string]any {
+	var args struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil || args.Limit < 0 || args.Limit > 1000 {
+		return crewmateToolText("invalid notes arguments", true)
+	}
+	notes, err := readGameNotes(path, args.Query, args.Limit, gameNotesMaxBytes)
+	if err != nil {
+		return crewmateToolText("game notes unavailable", true)
+	}
+	return crewmateToolText(notes, false)
 }
 
 func serveMailboxMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, serverName string, tools []crewmateTool, call func(context.Context, string, json.RawMessage) map[string]any) error {
@@ -109,7 +143,7 @@ func serveMailboxMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, 
 			}
 			reply(m.ID, map[string]any{"protocolVersion": p.ProtocolVersion,
 				"capabilities": map[string]any{"tools": map[string]any{}},
-				"serverInfo":   map[string]string{"name": serverName, "version": "0.31.0"}})
+				"serverInfo":   map[string]string{"name": serverName, "version": "0.32.1"}})
 		case "ping":
 			reply(m.ID, map[string]any{})
 		case "tools/list":

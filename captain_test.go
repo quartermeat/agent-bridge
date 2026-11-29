@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -46,6 +48,9 @@ func TestCaptainLoopTurnsStopAndUsage(t *testing.T) {
 					t.Fatalf("replies %d: %s", got, b)
 				}
 				args := readLog(t, logDir, "args1")
+				if got := strings.TrimSpace(readLog(t, logDir, "cwd1")); got != filepath.Join(stateDir, "captain") {
+					t.Fatalf("runner cwd %q", got)
+				}
 				for _, part := range []string{"--tools=\n", "--allowed-tools=mcp__captain__*\n", "--strict-mcp-config\n", "--permission-mode\ndontAsk\n"} {
 					if !strings.Contains(args, part) {
 						t.Fatalf("missing %q in %q", part, args)
@@ -92,6 +97,42 @@ func TestCaptainStopFileCancelsActiveTurn(t *testing.T) {
 	}
 }
 
+func TestCaptainGoalFileReRead(t *testing.T) {
+	logDir, stateDir := fakeClaude(t, "ok")
+	goalFile := filepath.Join(t.TempDir(), "goal.txt")
+	mailbox := t.TempDir()
+	notes := defaultCaptainNotes(stateDir)
+	if err := captainNote(notes, "progress", "Hotbar 4 restores water"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(goalFile, []byte("first goal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- runCaptain(context.Background(), mailbox, stateDir, notes, "fallback", 2, 500*time.Millisecond, func(string, ...any) {}, goalFile)
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(logDir, "stdin1")); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := os.WriteFile(goalFile, []byte("second goal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := readLog(t, logDir, "stdin1"); !strings.Contains(got, "first goal") || !strings.Contains(got, "What we've learned so far") || !strings.Contains(got, "Hotbar 4 restores water") {
+		t.Fatal(got)
+	}
+	if got := readLog(t, logDir, "stdin2"); !strings.Contains(got, "second goal") {
+		t.Fatal(got)
+	}
+}
+
 func TestCaptainMCPAllowlist(t *testing.T) {
 	var out bytes.Buffer
 	if err := serveCaptainMCP(context.Background(), strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n"), &out, t.TempDir(), filepath.Join(t.TempDir(), "notes.md"), nil); err != nil {
@@ -109,7 +150,7 @@ func TestCaptainMCPAllowlist(t *testing.T) {
 	for _, tool := range message.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	want := []string{"game_state", "player_state", "inventory", "drone_state", "nearby", "find", "inspect", "snapshot", "move", "move_to", "turn", "look_at", "jump", "stop", "action_status", "screenshot", "key", "click", "mouse_look", "ask_crewmate", "note"}
+	want := []string{"game_state", "player_state", "inventory", "containers", "quests", "bindings", "drone_state", "nearby", "find", "inspect", "snapshot", "game_notes", "move", "move_to", "turn", "look_at", "jump", "stop", "action_status", "wait", "screenshot", "key", "click", "mouse_look", "move_mouse", "click_at", "ask_crewmate", "note"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools: %v", names)
 	}
@@ -137,6 +178,8 @@ func TestCaptainActionTimeout(t *testing.T) {
 }
 
 func TestCaptainScreenshotAndInputFakes(t *testing.T) {
+	pngData := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x05\x00\x00\x00\x02\x07")
+	frame := &captainFrame{}
 	var mu sync.Mutex
 	var calls []string
 	runner := func(_ context.Context, input []byte, name string, args ...string) ([]byte, error) {
@@ -148,33 +191,53 @@ func TestCaptainScreenshotAndInputFakes(t *testing.T) {
 			if args[0] == "search" {
 				return []byte("123\n"), nil
 			}
+			if args[0] == "getwindowgeometry" {
+				return []byte("Window 123\n  Position: 0,0\n  Geometry: 1718x696\n"), nil
+			}
 		case "import":
-			return []byte("PNG"), nil
+			return pngData, nil
 		case "convert":
-			if string(input) != "PNG" {
+			if !bytes.Equal(input, pngData) {
 				return nil, errors.New("missing input")
 			}
-			return []byte("small"), nil
+			return pngData, nil
 		}
 		return nil, nil
 	}
-	b, err := captainScreenshot(context.Background(), runner)
-	if err != nil || string(b) != "small" {
+	b, err := captainScreenshot(context.Background(), runner, frame)
+	if err != nil || !bytes.Equal(b, pngData) || frame.width != 1280 || frame.windowW != 1718 {
 		t.Fatalf("screenshot %q %v", b, err)
 	}
-	if err := captainInput(context.Background(), runner, "key", map[string]any{"key": "F12", "hold_ms": 1.0}); err != nil {
+	if err := captainInput(context.Background(), runner, frame, "key", map[string]any{"key": "F12", "hold_ms": 1.0}); err != nil {
 		t.Fatal(err)
 	}
-	if err := captainInput(context.Background(), runner, "mouse_look", map[string]any{"dx": 20.0, "dy": -4.0}); err != nil {
+	if err := captainInput(context.Background(), runner, frame, "key", map[string]any{"key": "Escape", "hold_ms": 0.0}); err != nil {
 		t.Fatal(err)
+	}
+	if err := captainInput(context.Background(), runner, frame, "mouse_look", map[string]any{"dx": 20.0, "dy": -4.0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := captainInput(context.Background(), runner, frame, "move_mouse", map[string]any{"x": 640.0, "y": 259.0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := captainInput(context.Background(), runner, frame, "click_at", map[string]any{"x": 640.0, "y": 259.0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := captainInput(context.Background(), runner, frame, "click_at", map[string]any{"x": 1280.0, "y": 1.0}); err == nil {
+		t.Fatal("accepted out-of-bounds coordinate")
 	}
 	for _, bad := range []string{"ctrl+alt+Delete", "a;b", "Super_L", "Return --clearmodifiers"} {
-		if err := captainInput(context.Background(), runner, "key", map[string]any{"key": bad}); err == nil {
+		if err := captainInput(context.Background(), runner, frame, "key", map[string]any{"key": bad}); err == nil {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
 	joined := strings.Join(calls, "|")
-	for _, want := range []string{"xdotool search --name ^StarRupture", "import -window 123 png:-", "convert png:- -resize 1280x> png:-", "xdotool windowactivate --sync 123", "xdotool keydown F12", "xdotool keyup F12", "xdotool mousemove_relative -- 20 -4"} {
+	for _, want := range []string{"xdotool mousemove --window 123 859 347", "xdotool mousedown 1", "xdotool mouseup 1"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q: %s", want, joined)
+		}
+	}
+	for _, want := range []string{"xdotool search --name ^StarRupture", "import -window 123 png:-", "convert png:- -resize 1280x> png:-", "xdotool windowactivate --sync 123", "xdotool keydown F12", "xdotool keyup F12", "xdotool keydown Escape", "xdotool keyup Escape", "xdotool mousemove_relative -- 20 -4"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q: %s", want, joined)
 		}
@@ -182,8 +245,64 @@ func TestCaptainScreenshotAndInputFakes(t *testing.T) {
 	missing := func(_ context.Context, _ []byte, _ string, _ ...string) ([]byte, error) {
 		return nil, errors.New("no window")
 	}
-	if _, err := captainScreenshot(context.Background(), missing); err == nil || !strings.Contains(err.Error(), "not found") {
+	if _, err := captainScreenshot(context.Background(), missing, frame); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("missing window: %v", err)
+	}
+}
+
+func TestCaptainKeyNames(t *testing.T) {
+	for input, want := range map[string]string{"space": "space", "Space": "space", "Return": "Return", "Enter": "Return", "BackSpace": "BackSpace", "Delete": "Delete", "Home": "Home", "End": "End", "Page_Up": "Page_Up", "Page_Down": "Page_Down", "grave": "grave", "SHIFT+Space": "shift+space", "ctrl+a": "ctrl+a"} {
+		got, ok := captainKey(input)
+		if !ok || got != want {
+			t.Fatalf("%q = %q, %v", input, got, ok)
+		}
+	}
+	for _, input := range []string{"ctrl+alt+Delete", "ctrl+Delete", "alt+a", "shift+ctrl+a", "a;b"} {
+		if _, ok := captainKey(input); ok {
+			t.Fatalf("accepted %q", input)
+		}
+	}
+}
+
+func TestCaptainScreenshotGeometryChanges(t *testing.T) {
+	frame := &captainFrame{}
+	windowW, windowH, imageW, imageH := 1718, 696, 1280, 519
+	var calls []string
+	runner := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		switch name {
+		case "xdotool":
+			if args[0] == "search" {
+				return []byte("123\n"), nil
+			}
+			if args[0] == "getwindowgeometry" {
+				return []byte(fmt.Sprintf("Geometry: %dx%d\n", windowW, windowH)), nil
+			}
+		case "import", "convert":
+			b := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x00\x00\x00\x00\x00")
+			binary.BigEndian.PutUint32(b[16:20], uint32(imageW))
+			binary.BigEndian.PutUint32(b[20:24], uint32(imageH))
+			return b, nil
+		}
+		return nil, nil
+	}
+	for _, tc := range []struct{ windowW, imageW, imageH int }{{1718, 1280, 519}, {858, 858, 696}} {
+		windowW, imageW, imageH = tc.windowW, tc.imageW, tc.imageH
+		result := captainCall(context.Background(), t.TempDir(), "", runner, frame, "screenshot", json.RawMessage(`{}`))
+		if result["isError"] != false || frame.windowW != windowW || frame.width != imageW {
+			t.Fatalf("frame %+v result %#v", frame, result)
+		}
+		content := result["content"].([]any)
+		var dims map[string]int
+		if err := json.Unmarshal([]byte(content[0].(map[string]string)["text"]), &dims); err != nil || dims["width"] != imageW || dims["height"] != imageH || dims["window_w"] != windowW || dims["window_h"] != windowH {
+			t.Fatalf("dimensions %v %v", dims, err)
+		}
+		if err := captainInput(context.Background(), runner, frame, "move_mouse", map[string]any{"x": float64(imageW / 2), "y": float64(imageH / 2)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(strings.Join(calls, "|"), "xdotool mousemove --window 123 429 348") {
+		t.Fatalf("resized mapping: %v", calls)
 	}
 }
 
