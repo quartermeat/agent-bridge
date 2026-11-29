@@ -1,0 +1,18 @@
+[Unit]
+Description=Agent Bridge input kill switch (double-tap Super)
+After=graphical-session.target
+# Keep retrying until the X server is reachable.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=DISPLAY=:0
+ExecStart=%h/.local/bin/agent-bridge input-guard
+Restart=always
+RestartSec=2s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

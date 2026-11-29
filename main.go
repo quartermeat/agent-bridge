@@ -91,7 +91,7 @@ func runAs(executable string, args []string) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|telegram|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain|explorer|explorer-mcp|captain-overlay")
+		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|telegram|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain|explorer|explorer-mcp|captain-overlay|input|input-guard")
 	}
 	switch args[0] {
 	case "start":
@@ -163,6 +163,10 @@ func run(args []string) error {
 		return explorerCommand(args[1:])
 	case "explorer-mcp":
 		return explorerMCPCommand(args[1:])
+	case "input":
+		return inputCommand(args[1:])
+	case "input-guard":
+		return inputGuardCommand(args[1:])
 	case "captain-overlay":
 		return captainOverlayCommand(args[1:])
 	case "captain-mcp":

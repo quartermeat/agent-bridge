@@ -250,9 +250,15 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 	return e
 }
 
+// stopRequested reports an operator's stop file. While the user has locked input,
+// the explorer stays running and paused despite the guard's stop file.
 func (e *explorer) stopRequested() bool {
-	_, err := os.Stat(filepath.Join(e.config.Mailbox, "captain.stop"))
-	return err == nil
+	exists := func() bool {
+		_, err := os.Stat(filepath.Join(e.config.Mailbox, "captain.stop"))
+		return err == nil
+	}
+	// Look again after the lock check: a concurrent resume removes both files.
+	return exists() && !inputLocked() && exists()
 }
 
 func (e *explorer) run(parent context.Context) error {
@@ -481,6 +487,9 @@ func explorerDetour(from, target explorerPoint, cellM, sign float64) explorerPoi
 }
 
 func (e *explorer) tool(ctx context.Context, name string, args any, timeout time.Duration) (map[string]json.RawMessage, error) {
+	if inputAction(name) && inputLocked() {
+		return nil, errInputLocked
+	}
 	if args == nil {
 		args = map[string]any{}
 	}
@@ -488,7 +497,15 @@ func (e *explorer) tool(ctx context.Context, name string, args any, timeout time
 	if err != nil {
 		return nil, err
 	}
-	r := e.call(ctx, name, b, timeout)
+	var r map[string]any
+	if inputAction(name) {
+		r = inputGuardedAction(ctx, e.config.Mailbox, func(ctx context.Context) map[string]any { return e.call(ctx, name, b, timeout) })
+		if inputLocked() {
+			return nil, errInputLocked
+		}
+	} else {
+		r = e.call(ctx, name, b, timeout)
+	}
 	s, ok := explorerText(r)
 	if bad, _ := r["isError"].(bool); bad {
 		return nil, errors.New(s)
@@ -601,6 +618,9 @@ func (e *explorer) move(ctx context.Context, p explorerPoint, stopM float64) (ex
 }
 
 func (e *explorer) moveTimed(ctx context.Context, p explorerPoint, stopM, timeoutS float64) (explorerMove, error) {
+	if inputLocked() {
+		return explorerMove{}, errInputLocked
+	}
 	e.moving = true
 	result, err := e.tool(ctx, "move_to", map[string]any{"x": p.X, "y": p.Y, "stop_m": stopM, "timeout_s": timeoutS, "sprint": true}, time.Duration(timeoutS+5)*time.Second)
 	if ctx.Err() != nil {

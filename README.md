@@ -147,6 +147,41 @@ Run `agent-bridge captain` and, in another terminal, `agent-bridge captain-overl
 
 In OBS, add a **Window Capture (Xcomposite)** source for the `StarRupture` window. Above it, add a **Browser Source** with URL `http://127.0.0.1:8095/`, width 1920, height 1080, and a transparent background. The overlay shows Captain's final chat log line, tool activity, turn count, and elapsed time. Interim Claude thoughts are not available in the current Captain JSON response. Going live, including the stream key and Twitch or YouTube connection, is the user's step.
 
+## Input kill switch
+
+Double-tap the Super (Windows) key to stop automated input from agent-bridge. `agent-bridge input-guard` watches for this on X11 with XInput2 raw key events, so it does not grab the keyboard, and a single tap still opens the Plasma launcher. A double tap is two taps within 400 ms in total, each shorter than 300 ms, with no other key in between. Keys injected through XTEST (including `xdotool`) are ignored: they cannot trigger the switch or interrupt your double tap. This also means `xdotool` cannot be used to test it, and keys from XTEST-based remote desktop tools do not count.
+
+A trigger:
+
+- writes `~/.local/state/agent-bridge/input.lock`;
+- kills your running `xdotool` processes, including ones agent-bridge did not start, and releases common keys and mouse buttons;
+- pauses the explorer;
+- if the game mailbox exists, sends `stop` and creates `input.lock` and `captain.stop` there;
+- shows a desktop notification.
+
+While locked, the `captain-mcp` and `explorer-mcp` key, click, pointer, and movement tools and the explorer's routines are refused. Read-only tools, including `screenshot` and the `status_report` routine, still work. A running explorer stays up and paused. A Captain loop that sees `captain.stop` exits.
+
+The switch only covers agent-bridge input and `xdotool`. It does not block other programs that inject input in other ways.
+
+```bash
+agent-bridge input status
+agent-bridge input lock     # same actions as a double tap
+agent-bridge input resume
+```
+
+`resume` removes both lock files and `captain.stop`. It does not resume the explorer or restart the Captain: call the `explorer-mcp` `resume` tool, and start the Captain again if you want it. The default mailbox is used for the stop files and request. An MCP server or explorer with another `--mailbox` still obeys the state lock.
+
+Install the user service:
+
+```bash
+cp packaging/agent-bridge-input-guard.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now agent-bridge-input-guard.service
+journalctl --user -u agent-bridge-input-guard.service
+```
+
+The log shows `input guard watching` once it is connected. The unit sets `DISPLAY=:0` and takes `XAUTHORITY` from the user manager's environment (Plasma sets it), falling back to `~/.Xauthority`. The guard needs `xdotool` to release input and `notify-send` for the notification. The lock works even if the daemon is not running, but a double tap is only detected while it is.
+
 ## Always-up apps
 
 The four user units are `agent-bridge-monitor` (fresh snapshots), `agent-bridge-launcher` (launch dispatcher), `agent-bridge-viewer` (XFCE terminal window), and `agent-bridge-local-model` (pinned EPM dispatcher model). Install the binary and units, then enable them:

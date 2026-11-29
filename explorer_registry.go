@@ -110,6 +110,9 @@ func (e *explorer) runRoutine(ctx context.Context, name string, args map[string]
 	if !ok {
 		return RoutineResult{Reason: "unknown routine"}
 	}
+	if name != "status_report" && inputLocked() { // status_report only reads
+		return RoutineResult{Reason: inputLockMessage}
+	}
 	if args == nil {
 		args = map[string]any{}
 	}

@@ -112,7 +112,13 @@ func captainCall(ctx context.Context, mailbox, notes string, runner captainComma
 		if err != nil {
 			return crewmateToolText(err.Error(), true)
 		}
-		return mailboxCallGame(ctx, mailbox, name, raw, timeout)
+		call := func(ctx context.Context) map[string]any {
+			return mailboxCallGame(ctx, mailbox, name, raw, timeout)
+		}
+		if inputAction(name) {
+			return inputGuardedAction(ctx, mailbox, call)
+		}
+		return call(ctx)
 	case "screenshot":
 		b, err := captainScreenshot(ctx, runner, frame)
 		if err != nil {
@@ -275,6 +281,9 @@ func captainKey(key string) (string, bool) {
 }
 
 func captainInput(ctx context.Context, run captainCommandRunner, frame *captainFrame, name string, args map[string]any) error {
+	if inputLocked() {
+		return errInputLocked
+	}
 	var command []string
 	hold := 0
 	if v, ok := args["hold_ms"]; ok {
@@ -341,41 +350,91 @@ func captainInput(ctx context.Context, run captainCommandRunner, frame *captainF
 	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second+time.Duration(hold)*time.Millisecond)
 	defer cancel()
-	if _, err = run(c, nil, "xdotool", "windowactivate", "--sync", id); err != nil {
-		return errors.New("game window activation failed")
+	// send checks the lock before each injection. A failure caused by the guard
+	// killing xdotool is reported as the lock.
+	send := func(args ...string) error {
+		if inputLocked() {
+			return errInputLocked
+		}
+		_, err := run(c, nil, "xdotool", args...)
+		if err != nil && inputLocked() {
+			return errInputLocked
+		}
+		return err
+	}
+	failed := func(err error, label string) error {
+		if errors.Is(err, errInputLocked) {
+			return err
+		}
+		return errors.New(label)
+	}
+	if err = send("windowactivate", "--sync", id); err != nil {
+		return failed(err, "game window activation failed")
 	}
 	if name == "move_mouse" || name == "click_at" {
 		x := int(args["x"].(float64)) * frame.windowW / frame.width
 		y := int(args["y"].(float64)) * frame.windowH / frame.height
-		if _, err = run(c, nil, "xdotool", "mousemove", "--window", id, strconv.Itoa(x), strconv.Itoa(y)); err != nil {
-			return errors.New("game pointer movement failed")
+		if err = send("mousemove", "--window", id, strconv.Itoa(x), strconv.Itoa(y)); err != nil {
+			return failed(err, "game pointer movement failed")
 		}
 		if name == "move_mouse" {
 			return nil
 		}
 	}
-	if _, err = run(c, nil, "xdotool", command...); err != nil {
-		return errors.New("game input failed")
-	}
-	if hold > 0 || name == "click_at" {
+	held := hold > 0 || name == "click_at"
+	release := func() error {
 		up := "keyup"
 		if name == "click" || name == "click_at" {
 			up = "mouseup"
 		}
-		var pauseErr error
-		if hold > 0 {
-			pauseErr = crewmatePause(c, time.Duration(hold)*time.Millisecond)
-		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer releaseCancel()
-		if _, err = run(releaseCtx, nil, "xdotool", up, command[1]); err != nil {
+		_, err := run(releaseCtx, nil, "xdotool", up, command[1])
+		return err
+	}
+	if inputLocked() { // nothing is held yet, so there is nothing to release
+		return errInputLocked
+	}
+	if err = send(command...); err != nil {
+		if held {
+			// A killed or timed-out xdotool may already have pressed the input.
+			_ = release()
+		}
+		return failed(err, "game input failed")
+	}
+	if held {
+		var pauseErr error
+		if hold > 0 {
+			pauseErr = captainHold(c, time.Duration(hold)*time.Millisecond)
+		}
+		if err = release(); err != nil {
 			return errors.New("game input release failed")
 		}
 		if pauseErr != nil {
 			return pauseErr
 		}
 	}
+	if inputLocked() {
+		return errInputLocked
+	}
 	return nil
+}
+
+// captainHold waits while an input is held down, ending early on a user lock.
+func captainHold(ctx context.Context, d time.Duration) error {
+	deadline := time.Now().Add(d)
+	for {
+		if inputLocked() {
+			return errInputLocked
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil
+		}
+		if err := crewmatePause(ctx, min(remaining, 20*time.Millisecond)); err != nil {
+			return err
+		}
+	}
 }
 
 var captainSayCounter atomic.Uint64

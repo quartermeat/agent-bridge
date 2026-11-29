@@ -27,11 +27,22 @@ type explorerControl struct {
 func (c *explorerControl) autonomous() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.latchInputLock()
 	return c.mode != "manual" && !c.paused
+}
+
+// latchInputLock pauses on a user lock, so that unlocking does not resume the
+// explorer. The caller holds c.mu.
+func (c *explorerControl) latchInputLock() {
+	if !c.paused && inputLocked() {
+		c.paused = true
+		c.generation++
+	}
 }
 func (c *explorerControl) state() map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.latchInputLock()
 	return map[string]any{"mode": c.mode, "paused": c.paused, "running": c.running}
 }
 func explorerSocketPath(state string) string { return filepath.Join(state, "explorer", "control.sock") }
@@ -133,6 +144,9 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 		}
 		return map[string]any{"ok": true, "routines": rows}
 	case "pause", "resume", "set_mode":
+		if (op == "resume" || op == "set_mode" && mode == "autonomous") && inputLocked() {
+			return map[string]any{"ok": false, "reason": inputLockMessage}
+		}
 		e.control.mu.Lock()
 		if op == "set_mode" {
 			if mode != "manual" && mode != "autonomous" {
@@ -164,6 +178,7 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 			return map[string]any{"ok": false, "reason": "unknown routine"}
 		}
 		e.control.mu.Lock()
+		e.control.latchInputLock()
 		wasPaused := e.control.paused
 		e.control.paused = true
 		generation := e.control.generation
@@ -181,6 +196,7 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 		if e.control.generation == generation {
 			e.control.paused = wasPaused
 		}
+		e.control.latchInputLock()
 		e.control.mu.Unlock()
 		e.control.workMu.Unlock()
 		return map[string]any{"ok": result.OK, "reason": result.Reason, "evidence": result.Evidence}
