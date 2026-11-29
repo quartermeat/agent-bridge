@@ -1,0 +1,7 @@
+task: v1
+goal: Reconcile Carl admin handoff onto v0.36.0 and prepare v0.37.0.
+owns: [VERSION, local_harness.go, local_harness_test.go, docs/tasks/carl-admin-integration-report-2026-11-29.md]
+avoid: [other files, real sudo, running Carl]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: std
+detail: /home/quartermeat/worktrees/agent-bridge-carl-admin-int/docs/tasks/carl-admin-integration-2026-11-29.md

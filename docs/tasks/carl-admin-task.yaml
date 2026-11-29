@@ -1,0 +1,7 @@
+task: v1
+goal: Add per-action interactive sudo handoff without exposing passwords or command output to Carl.
+owns: [local_harness.go, local_harness_test.go, README.md, docs/OLLAMA-HARNESS.md, VERSION]
+avoid: [other files, sudo policy, running processes]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: deep
+detail: /home/quartermeat/worktrees/agent-bridge-carl-admin/docs/tasks/carl-admin-handoff-2026-11-29.md

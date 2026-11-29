@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.37.0 Carl administrator handoff (2026-11-29)
+
+Interactive Carl can now request one explicitly approved administrative command using the terminal's native `sudo -k` prompt. `--yes` cannot skip this confirmation; bridge jobs and prompt-file sessions cannot use the tool. The password and privileged output stay outside model messages and logs. Fake-sudo tests, Go suite, vet, and formatting pass. A real terminal/password smoke check and installation of the new binaries remain. See `docs/tasks/carl-admin-handoff-2026-11-29.md` and its reports. The Carl knowledge access plan is in `docs/tasks/carl-knowledge-2026-11-29.md`.
+
 ## v0.35.2 Spawned Carl logging and EPM smoke (2026-11-29)
 
 The reviewed bridge binary was installed at `~/.local/bin/agent-bridge` after backup and hash verification, without restarting existing services or Carl. A live `--agent carl --role epm` document job produced correlated private `events.jsonl` and `turns.jsonl` records; `carl perf --session JOB_ID` reported one completed turn. The job wrote a report but violated its no-command instruction and missed requested content and final YAML. See `docs/tasks/carl-smoke-review-2026-11-29.md`. Carl needs stronger EPM job enforcement and result validation.

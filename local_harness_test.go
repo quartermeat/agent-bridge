@@ -960,6 +960,200 @@ func TestHarnessHostAccessConfirmAndAudit(t *testing.T) {
 	}
 }
 
+func TestHarnessAdminHandoffGuardsAndExit(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	ttyPath := filepath.Join(dir, "terminal")
+	argsPath := filepath.Join(dir, "arguments")
+	sudoPath := filepath.Join(dir, "fake-sudo")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsPath + "'\nprintf 'terminal-secret-sentinel\\n'\nprintf 'terminal-error-sentinel\\n' >&2\nexit 7\n"
+	if err := os.WriteFile(sudoPath, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	confirmations := 0
+	s := harnessSession{Cwd: dir, Role: "epm", Interactive: true, Yes: true,
+		AdminOpenTTY:  func() (*os.File, error) { return os.OpenFile(ttyPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600) },
+		AdminSudoPath: sudoPath,
+		AdminConfirm: func(_ context.Context, _ *os.File, command string) bool {
+			confirmations++
+			if command != "echo exact\ncommand" {
+				t.Errorf("command changed: %q", command)
+			}
+			return false
+		},
+	}
+	command := "echo exact\ncommand"
+	call := func() string {
+		return harnessTestCall(&s, context.Background(), "request_admin_command", map[string]string{"command": command})
+	}
+	if got := call(); got != "error: user denied administrative command" || confirmations != 1 {
+		t.Fatalf("denial or --yes bypass: %q, %d", got, confirmations)
+	}
+	if _, err := os.Stat(argsPath); !os.IsNotExist(err) {
+		t.Fatalf("sudo ran after denial: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		set  func()
+	}{
+		{"job", func() { s.JobID = "job" }},
+		{"non-interactive", func() { s.Interactive = false }},
+		{"prompt-file", func() { s.PromptFile = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.set()
+			if got := call(); got != "error: administrative handoff requires interactive Carl" {
+				t.Fatal(got)
+			}
+			s.JobID, s.Interactive, s.PromptFile = "", true, false
+		})
+	}
+	s.AdminOpenTTY = func() (*os.File, error) { return nil, errors.New("no tty") }
+	if got := call(); got != "error: administrative handoff requires a controlling terminal" {
+		t.Fatal(got)
+	}
+	s.AdminOpenTTY = func() (*os.File, error) { return os.OpenFile(ttyPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600) }
+	if got := harnessTestCall(&s, context.Background(), "request_admin_command", map[string]string{"command": " \n "}); got != "error: empty administrative command" {
+		t.Fatal(got)
+	}
+	if got := harnessTestCall(&s, context.Background(), "request_admin_command", map[string]string{"command": command, "password": "forbidden"}); !strings.Contains(got, "invalid tool arguments") {
+		t.Fatal(got)
+	}
+	invalid, _ := json.Marshal(map[string]string{"command": command, "password": "forbidden-secret"})
+	badCall := harnessCall{}
+	badCall.Function.Name, badCall.Function.Arguments = "request_admin_command", invalid
+	if got := s.tool(context.Background(), badCall); !strings.Contains(got, "invalid tool arguments") {
+		t.Fatal(got)
+	}
+	audit, err := os.ReadFile(filepath.Join(state, "carl", "audit.jsonl"))
+	if err != nil || bytes.Contains(audit, []byte("forbidden-secret")) {
+		t.Fatalf("invalid password field reached audit: %q, %v", audit, err)
+	}
+	s.AdminConfirm = func(_ context.Context, _ *os.File, got string) bool { confirmations++; return got == command }
+	if got := call(); got != "error: administrative command failed; exit_status=7" || confirmations != 2 {
+		t.Fatalf("exit handling: %q, confirmations %d", got, confirmations)
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil || string(args) != "-k\n--\n/bin/sh\n-c\n"+command+"\n" {
+		t.Fatalf("sudo invocation: %q, %v", args, err)
+	}
+	terminal, err := os.ReadFile(ttyPath)
+	if err != nil || !bytes.Contains(terminal, []byte("terminal-secret-sentinel")) || !bytes.Contains(terminal, []byte("terminal-error-sentinel")) {
+		t.Fatalf("terminal output missing: %q, %v", terminal, err)
+	}
+}
+
+func TestHarnessAdminOutputStaysOutOfModelAndLogs(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	ttyPath := filepath.Join(dir, "terminal")
+	sudoPath := filepath.Join(dir, "fake-sudo")
+	const secret = "privileged-output-secret-sentinel"
+	if err := os.WriteFile(sudoPath, []byte("#!/bin/sh\nprintf '"+secret+"\\n'\nprintf '"+secret+"-stderr\\n' >&2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	serverCalls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverCalls++
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		if serverCalls == 1 {
+			fmt.Fprintln(w, `{"message":{"role":"assistant","tool_calls":[{"function":{"name":"request_admin_command","arguments":{"command":"id -u"}}}]},"done":true}`)
+		} else {
+			fmt.Fprintln(w, `{"message":{"role":"assistant","content":"done"},"done":true}`)
+		}
+	}))
+	defer server.Close()
+	fakeOllama(t, server.Client().Transport.RoundTrip)
+	var output, toolEvents bytes.Buffer
+	s := harnessSession{Model: "m", Cwd: dir, Role: "epm", Interactive: true, Yes: true, Output: &output, Events: &toolEvents, ContextLimit: harnessContextLimit,
+		AdminOpenTTY:  func() (*os.File, error) { return os.OpenFile(ttyPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600) },
+		AdminSudoPath: sudoPath,
+		AdminConfirm:  func(_ context.Context, _ *os.File, command string) bool { return command == "id -u" },
+	}
+	answer, err := s.turn(context.Background(), "run the approved command", server.URL)
+	if err != nil || answer != "done" || serverCalls != 2 {
+		t.Fatalf("turn: %q, %v, calls %d", answer, err, serverCalls)
+	}
+	terminal, err := os.ReadFile(ttyPath)
+	if err != nil || !bytes.Contains(terminal, []byte(secret)) {
+		t.Fatalf("terminal: %q, %v", terminal, err)
+	}
+	audit, err := os.ReadFile(filepath.Join(state, "carl", "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		"model messages":     fmt.Sprint(s.Messages),
+		"tool events":        toolEvents.String(),
+		"interactive output": output.String(),
+		"audit":              string(audit),
+	} {
+		if strings.Contains(data, secret) {
+			t.Fatalf("secret in %s: %s", name, data)
+		}
+	}
+	if !strings.Contains(string(audit), "administrative command completed; exit_status=0") || !strings.Contains(toolEvents.String(), "exit_status=0") {
+		t.Fatalf("missing fixed outcome: %s %s", audit, toolEvents.String())
+	}
+	for _, name := range []string{"events.jsonl", "turns.jsonl"} {
+		b, err := os.ReadFile(filepath.Join(state, "carl", name))
+		if err != nil || bytes.Contains(b, []byte(secret)) {
+			t.Fatalf("%s: %q, %v", name, b, err)
+		}
+	}
+}
+
+func TestHarnessAdminCancellationStopsChild(t *testing.T) {
+	dir := t.TempDir()
+	sudoPath := filepath.Join(dir, "fake-sudo")
+	pidPath := filepath.Join(dir, "child.pid")
+	if err := os.WriteFile(sudoPath, []byte("#!/bin/sh\nprintf '%s' \"$$\" > '"+pidPath+"'\nexec sleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := harnessSession{Cwd: dir, Interactive: true,
+		AdminOpenTTY: func() (*os.File, error) {
+			return os.OpenFile(filepath.Join(dir, "terminal"), os.O_CREATE|os.O_RDWR, 0600)
+		},
+		AdminSudoPath: sudoPath,
+		AdminConfirm:  func(context.Context, *os.File, string) bool { return true },
+	}
+	for _, tc := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		want string
+	}{
+		{"deadline", func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 500*time.Millisecond)
+		}, "error: administrative command timed out"},
+		{"cancel", func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() { time.Sleep(500 * time.Millisecond); cancel() }()
+			return ctx, cancel
+		}, "error: administrative command cancelled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(pidPath)
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			start := time.Now()
+			if got := harnessTestCall(&s, ctx, "request_admin_command", map[string]string{"command": "sleep"}); got != tc.want || time.Since(start) > 3*time.Second {
+				t.Fatalf("cancellation: %q after %s", got, time.Since(start))
+			}
+			b, err := os.ReadFile(pidPath)
+			var pid int
+			if err != nil || strings.TrimSpace(string(b)) == "" {
+				t.Fatalf("fake sudo never started: %q, %v", b, err)
+			}
+			if _, err := fmt.Sscan(string(b), &pid); err != nil || pid <= 0 {
+				t.Fatalf("fake sudo pid: %q, %v", b, err)
+			}
+			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("fake sudo remained after cancellation: pid %d, %v", pid, err)
+			}
+		})
+	}
+}
+
 func TestHarnessJobReadOnly(t *testing.T) {
 	t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
 	s := harnessSession{Cwd: t.TempDir(), Role: "coder", JobID: "job", Write: false}
