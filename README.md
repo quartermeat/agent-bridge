@@ -98,6 +98,38 @@ The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it 
 
 Captain sees only its MCP tools: the crewmate read tools, bounded game actions (`move`, `move_to`, `turn`, `look_at`, `jump`, `stop`, `action_status`), `wait` (up to 30 seconds), a game-window screenshot, guarded key/mouse input, `ask_crewmate`, and `note`. Keys default to a 120 ms hold. Each turn includes the newest 40 notes lines, capped at 6 KB. Crewmate answers Captain questions through its own Claude session, separate from the human conversation. Captain notes default to `~/.local/state/agent-bridge/captain/notes.md`; the Captain session ID lives beside them. The optional `packaging/agent-bridge-captain.service` unit is not enabled by default.
 
+## Explorer (local, low-token)
+
+`agent-bridge explorer` is a scripted Go loop that explores StarRupture and takes notes. It talks to the game mailbox directly and calls no cloud LLM unless you turn on crewmate guidance. Do not run it at the same time as the Captain: both drive the same character.
+
+```
+agent-bridge explorer [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--cell-m 40] [--radius-m 400]
+  [--minutes N] [--home x,y] [--food-key 4] [--harvest-seconds 30]
+  [--local-model MODEL] [--crewmate-every 15m]
+```
+
+It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is visited or blocked, or when `captain.stop` appears in the mailbox. Stopping during a move also sends the game `stop`. Remove `captain.stop` before the next run.
+
+**Exploring.** Home is `--home` (metres) or the player's starting position. The explorer sprints to the nearest unvisited cell, with slight randomness. If a move gets stuck or times out, it tries one cell to the side and then the target again; if that fails, the cell is marked blocked. If the game does not answer, nothing is marked and it retries after 5 s. If a move is cancelled in game, it waits 30 s before trying again; use `captain.stop` to stop it. The grid persists in `<state>/explorer/grid.json`. To change `--cell-m`, `--radius-m` or `--home`, use a new state directory or remove that file.
+
+**Routines.** These are fixed sequences based on what worked for the Captain:
+
+| Routine | When | What it does |
+|---|---|---|
+| `eat` | Health, hydration or calories below 30% | Presses `--food-key` for 150 ms and re-checks. Put food on that hotbar slot first. |
+| `gather_plant` | Hydration below 60% and a Hydrobulb or plant is nearby | Walks to it, looks at it, presses `E` and checks the inventory. |
+| `harvest_nearest_ore` | An open task in the active quest mentions ore and ore is within 25 m | Walks to the ore, looks at it, presses `1` for the Harvester and holds the left mouse button in 3 s bursts, with a 5 s vent after every two. It lasts at most `--harvest-seconds` (0 disables it), then checks inventory and quest progress. |
+
+Each ore or plant is tried once per run. Key and mouse input use the Captain's `xdotool` helper, which focuses the game window. The routines assume that no game menu is open.
+
+Current limits: heat is handled by timing because the Harvester's heat is not read. `gather_plant` only works if the mod's `nearby` reports the plant as an `interactable` or `pickup` with `Hydrobulb` or `plant` in its name; this has not been confirmed in game. Quest matching looks for the English words ore, titanium, wolfram, calcium and meteorite.
+
+**Notes and files.** New actors go once to `<state>/explorer/map.jsonl` (locations in metres). The shared Captain notes file (`--notes`) gets `discovery` entries for new classes, `progress` for successful harvests, `guidance` from the crewmate, and an `actions-needed` summary of what it could not do, every 10 minutes and at exit. A short progress line appears in game chat at most every 30 s.
+
+**Optional help.** With `--local-model MODEL`, being stuck twice in a row or finding a new class asks that Ollama model (`OLLAMA_HOST` applies) to pick one number from a short list of moves. It gets no tools, token use is logged, and an error or unreadable answer keeps the default choice. `--crewmate-every 15m` asks the cloud-backed crewmate for guidance at most once per interval and waits up to 90 s; the reply is saved as a note and does not steer the loop. It is off by default (`0`), and the interval restarts with each run.
+
+The optional `packaging/agent-bridge-explorer.service` unit is not enabled by default.
+
 ## Streaming Captain
 
 Run `agent-bridge captain` and, in another terminal, `agent-bridge captain-overlay --addr 127.0.0.1:8095`. If Captain uses `--state-dir DIR`, give the same option to the overlay. Captain writes `captain/stream.jsonl` under that state directory; the overlay reads it locally. `http://127.0.0.1:8095/healthz` reports feed status.

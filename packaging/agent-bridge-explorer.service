@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Bridge StarRupture Explorer
+After=graphical-session.target
+Conflicts=agent-bridge-captain.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/agent-bridge explorer
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target
