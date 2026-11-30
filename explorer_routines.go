@@ -185,6 +185,9 @@ func (e *explorer) survival(ctx context.Context, state map[string]json.RawMessag
 func (e *explorer) eat(ctx context.Context) error {
 	e.logf("explorer routine eat")
 	if err := e.pressKey(ctx, e.config.FoodKey); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
 		e.actions["food key input failed"]++
 		e.noteOnce("food-input", "actions-needed", "Could not send the food key to the game window")
 		return err

@@ -18,17 +18,17 @@ import (
 )
 
 const (
-	crewmateWatchEvery       = 5 * time.Minute // default rate limit
-	crewmateWatchDedupe      = 15 * time.Minute
-	crewmateWatchStatusEvery = 30 * time.Second
-	// status waits for the explorer's current work, such as a multi-move leg.
-	crewmateWatchStatusTimeout = 2 * time.Minute
-	crewmateWatchPromptTimeout = 5 * time.Second
-	crewmateWatchNoProgress    = 5 * time.Minute
-	crewmateWatchStateMaxAge   = 10 * time.Second
-	crewmateWatchFailures      = 3
-	crewmateWatchHistory       = 15
-	crewmateWatchHistoryBytes  = 1 << 20
+	crewmateWatchEvery        = 5 * time.Minute // default rate limit
+	crewmateWatchDedupe       = 15 * time.Minute
+	crewmateWatchStatusEvery  = 30 * time.Second
+	crewmateWatchNoProgress   = 5 * time.Minute
+	crewmateWatchStateMaxAge  = 10 * time.Second
+	crewmateWatchFailures     = 3
+	crewmateWatchHistory      = 15
+	crewmateWatchHistoryBytes = 1 << 20
+	// crewmateFocusFailure is captainInput's reason when another window holds
+	// focus. It says nothing about the explorer's gameplay.
+	crewmateFocusFailure = "game window activation failed"
 )
 
 // Trigger names are fixed labels; they are the only trigger data that is logged.
@@ -49,10 +49,10 @@ func newCrewmateTrigger(name, detail string) crewmateTrigger {
 }
 
 // crewmateRoutineTriggers updates each routine's failure streak with one result.
-// A streak is broken only by that routine succeeding. Refusals caused by the
-// input lock say nothing about the explorer and are ignored.
+// A streak is broken only by that routine succeeding. Only gameplay failures
+// count: the input lock, a pause and window focus contention are ignored.
 func crewmateRoutineTriggers(streaks map[string]int, row explorerRoutineLog) []crewmateTrigger {
-	if row.Name == "" || !row.OK && row.Reason == inputLockMessage {
+	if row.Name == "" || !row.OK && (row.Reason == inputLockMessage || row.Reason == errExplorerInterrupted.Error()) {
 		return nil
 	}
 	var out []crewmateTrigger
@@ -61,6 +61,9 @@ func crewmateRoutineTriggers(streaks map[string]int, row explorerRoutineLog) []c
 	}
 	if row.OK {
 		delete(streaks, row.Name)
+		return out
+	}
+	if row.Reason == crewmateFocusFailure {
 		return out
 	}
 	streaks[row.Name]++
@@ -293,15 +296,25 @@ func (w *crewmateWatcher) tick(ctx context.Context, now time.Time) {
 		w.statusPending = true
 		go func() {
 			// The buffer holds the only outstanding reply, so this never blocks.
-			w.statuses <- w.status(ctx, crewmateWatchStatusTimeout)
+			w.statuses <- w.status(ctx)
 		}()
 	}
 }
 
-func (w *crewmateWatcher) status(ctx context.Context, timeout time.Duration) map[string]any {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+func (w *crewmateWatcher) status(ctx context.Context) map[string]any {
 	return explorerControlCall(ctx, w.stateDir, "status", nil)
+}
+
+// autoResume ends a pause that the crewmate made since the turn started and left
+// behind. It runs even when the turn's context has ended.
+func (w *crewmateWatcher) autoResume(ctx context.Context, since time.Time) {
+	reply := explorerControlCall(context.WithoutCancel(ctx), w.stateDir, "auto_resume",
+		map[string]any{"args": map[string]any{"since": since.Format(time.RFC3339Nano)}})
+	if resumed, _ := reply["resumed"].(bool); resumed {
+		w.logf("explorer auto-resumed after watch turn")
+	} else if ok, _ := reply["ok"].(bool); !ok && reply["reason"] != "explorer not running" {
+		w.logf("crewmate watch auto-resume failed")
+	}
 }
 
 func (w *crewmateWatcher) observeStatus(now time.Time, status map[string]any) {
@@ -394,7 +407,7 @@ func crewmateWatchVitals(mailbox string) string {
 }
 
 func (w *crewmateWatcher) prompt(ctx context.Context, t crewmateTrigger) string {
-	status := w.status(ctx, crewmateWatchPromptTimeout)
+	status := w.status(ctx)
 	delete(status, "last_routines") // listed below without their bulky evidence
 	statusJSON, _ := json.Marshal(status)
 	routines := strings.Join(crewmateRecentRoutines(filepath.Join(w.stateDir, "explorer", "routines.jsonl")), "\n")
@@ -424,7 +437,9 @@ func (w *crewmateWatcher) drain(ctx context.Context) {
 		return
 	}
 	w.logf("crewmate watch turn start: %s", t.Name)
+	started := time.Now()
 	reply, err := w.claude.Reply(ctx, prompt)
+	w.autoResume(ctx, started)
 	if err != nil {
 		w.logf("crewmate watch turn failed: %s", crewmateFailureLabel(err))
 		return

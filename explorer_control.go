@@ -14,6 +14,11 @@ import (
 	"time"
 )
 
+const (
+	explorerControlTimeout = 10 * time.Second
+	explorerRoutineTimeout = 8 * time.Minute
+)
+
 type explorerControl struct {
 	mu         sync.Mutex
 	workMu     sync.Mutex
@@ -23,6 +28,55 @@ type explorerControl struct {
 	running    string
 	generation uint64
 	resumed    bool
+	holds      int // control routines keeping the loop off, apart from paused
+	// pauses counts stop requests; cancelWork interrupts the current work.
+	pauses     uint64
+	cancelWork context.CancelCauseFunc
+	// crewPaused is when the crewmate made the current pause. It is zero when
+	// anyone else has a claim on it, so that it is never auto-resumed.
+	crewPaused time.Time
+}
+
+// interrupt asks the current work to stop. The caller holds c.mu.
+func (c *explorerControl) interrupt() {
+	c.pauses++
+	if c.cancelWork != nil {
+		c.cancelWork(errExplorerInterrupted)
+	}
+}
+
+// beginWork returns a context that a later pause cancels. It is already cancelled
+// if a pause arrived after the since count was read. The caller holds c.workMu.
+// The returned function ends the work and reports whether it was interrupted.
+func (c *explorerControl) beginWork(parent context.Context, since uint64) (context.Context, func() bool) {
+	ctx, cancel := context.WithCancelCause(parent)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cancelWork = cancel
+	if c.pauses != since {
+		cancel(errExplorerInterrupted)
+	}
+	return ctx, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.cancelWork = nil
+		cancel(nil)
+		return errors.Is(context.Cause(ctx), errExplorerInterrupted)
+	}
+}
+
+// autoResume ends a pause the crewmate made at or after since. It never ends
+// anyone else's pause or resumes while input is locked.
+func (c *explorerControl) autoResume(since time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.latchInputLock()
+	if !c.paused || c.crewPaused.IsZero() || c.crewPaused.Before(since) {
+		return false
+	}
+	c.paused, c.resumed, c.crewPaused = false, true, time.Time{}
+	c.generation++
+	return true
 }
 
 func (c *explorerControl) currentGeneration() uint64 {
@@ -36,6 +90,7 @@ func (c *explorerControl) pauseSelf() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.paused = true
+	c.crewPaused = time.Time{}
 	c.generation++
 }
 
@@ -49,16 +104,26 @@ func (c *explorerControl) takeResumed() bool {
 }
 
 func (c *explorerControl) autonomous() bool {
+	ok, _ := c.autonomousSince()
+	return ok
+}
+
+// autonomousSince also returns the stop request count to pass to beginWork.
+func (c *explorerControl) autonomousSince() (bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.latchInputLock()
-	return c.mode != "manual" && !c.paused
+	return c.mode != "manual" && !c.paused && c.holds == 0, c.pauses
 }
 
 // latchInputLock pauses on a user lock, so that unlocking does not resume the
 // explorer. The caller holds c.mu.
 func (c *explorerControl) latchInputLock() {
-	if !c.paused && inputLocked() {
+	if !inputLocked() {
+		return
+	}
+	c.crewPaused = time.Time{}
+	if !c.paused {
 		c.paused = true
 		c.generation++
 	}
@@ -67,7 +132,29 @@ func (c *explorerControl) state() map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.latchInputLock()
-	return map[string]any{"mode": c.mode, "paused": c.paused, "running": c.running}
+	return map[string]any{"mode": c.mode, "paused": c.paused || c.holds > 0, "running": c.running}
+}
+
+// explorerSnapshot is what status reports about the working goroutine's data, so
+// that status never waits for a running routine.
+type explorerSnapshot struct {
+	visited, cells int
+	routines       []explorerRoutineLog
+}
+
+// publish updates the snapshot. Only the goroutine that owns the grid and the
+// routine history may call it.
+func (e *explorer) publish() {
+	s := explorerSnapshot{visited: e.visited(), cells: len(e.grid.Cells), routines: append([]explorerRoutineLog(nil), e.lastRoutines...)}
+	e.snapshotMu.Lock()
+	defer e.snapshotMu.Unlock()
+	e.snapshot = s
+}
+
+func (e *explorer) published() explorerSnapshot {
+	e.snapshotMu.Lock()
+	defer e.snapshotMu.Unlock()
+	return e.snapshot
 }
 func explorerSocketPath(state string) string { return filepath.Join(state, "explorer", "control.sock") }
 
@@ -158,9 +245,15 @@ func (e *explorer) handleControlConn(ctx context.Context, conn net.Conn) {
 func (e *explorer) controlRequest(ctx context.Context, op, name string, args map[string]any, mode, by, kind string, near *explorerPoint, radius float64, limit int) map[string]any {
 	switch op {
 	case "status":
-		e.control.workMu.Lock()
-		defer e.control.workMu.Unlock()
-		return map[string]any{"ok": true, "control": e.control.state(), "visited": e.visited(), "cells": len(e.grid.Cells), "last_routines": append([]explorerRoutineLog(nil), e.lastRoutines...)}
+		s := e.published()
+		return map[string]any{"ok": true, "control": e.control.state(), "visited": s.visited, "cells": s.cells, "last_routines": s.routines}
+	case "auto_resume":
+		raw, _ := args["since"].(string)
+		since, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return map[string]any{"ok": false, "reason": "invalid since"}
+		}
+		return map[string]any{"ok": true, "resumed": e.control.autoResume(since)}
 	case "list_routines":
 		rows := make([]map[string]string, 0, len(explorerRoutines))
 		for _, r := range explorerRoutines {
@@ -179,22 +272,33 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 			}
 			e.control.mode = mode
 			e.control.generation++
+			if mode == "manual" {
+				if by != "crewmate" {
+					e.control.crewPaused = time.Time{}
+				}
+				e.control.interrupt()
+			}
 		}
 		if op == "pause" {
+			e.control.latchInputLock()
+			if by != "crewmate" {
+				e.control.crewPaused = time.Time{}
+			} else if !e.control.paused {
+				// Pausing again does not take over an existing pause.
+				e.control.crewPaused = time.Now()
+			}
 			e.control.paused = true
 			e.control.generation++
+			e.control.interrupt()
 		}
 		if op == "resume" {
 			e.control.paused = false
+			e.control.crewPaused = time.Time{}
 			e.control.resumed = true
 			e.control.generation++
 		}
 		response := map[string]any{"ok": true, "mode": e.control.mode, "paused": e.control.paused}
 		e.control.mu.Unlock()
-		if op == "pause" || op == "set_mode" && mode == "manual" {
-			e.control.workMu.Lock()
-			e.control.workMu.Unlock()
-		}
 		return response
 	case "run_routine":
 		e.control.commandMu.Lock()
@@ -204,9 +308,8 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 		}
 		e.control.mu.Lock()
 		e.control.latchInputLock()
-		wasPaused := e.control.paused
-		e.control.paused = true
-		generation := e.control.generation
+		e.control.holds++
+		since := e.control.pauses
 		e.control.mu.Unlock()
 		e.control.workMu.Lock()
 		e.control.mu.Lock()
@@ -215,12 +318,18 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 		if by == "" {
 			by = "operator"
 		}
-		result := e.runRoutine(ctx, name, args, by)
+		work, end := e.control.beginWork(ctx, since)
+		result := RoutineResult{Reason: errExplorerInterrupted.Error()}
+		// A pause while this request waited means the routine must not start.
+		if !errors.Is(context.Cause(work), errExplorerInterrupted) {
+			result = e.runRoutine(work, name, args, by)
+		}
+		if end() && e.moving {
+			e.halt()
+		}
 		e.control.mu.Lock()
 		e.control.running = ""
-		if e.control.generation == generation {
-			e.control.paused = wasPaused
-		}
+		e.control.holds--
 		e.control.latchInputLock()
 		e.control.mu.Unlock()
 		e.control.workMu.Unlock()
@@ -299,7 +408,11 @@ func explorerControlCall(ctx context.Context, stateDir, op string, args map[stri
 		return map[string]any{"ok": false, "reason": "explorer not running"}
 	}
 	defer c.Close()
-	deadline := time.Now().Add(8 * time.Minute)
+	timeout := explorerControlTimeout
+	if op == "run_routine" { // replies only when the routine ends
+		timeout = explorerRoutineTimeout
+	}
+	deadline := time.Now().Add(timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}

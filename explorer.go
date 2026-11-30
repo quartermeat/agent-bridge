@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -115,6 +116,8 @@ type explorer struct {
 	lastSummary, lastProgress  time.Time
 	control                    explorerControl
 	lastRoutines               []explorerRoutineLog
+	snapshotMu                 sync.Mutex
+	snapshot                   explorerSnapshot
 	skipControl                bool // hermetic mailbox tests do not need a listener
 
 	call   func(context.Context, string, json.RawMessage, time.Duration) map[string]any
@@ -330,6 +333,7 @@ func (e *explorer) explore(ctx context.Context) error {
 	if err := e.loadGrid(p); err != nil {
 		return err
 	}
+	e.publish()
 	stopControl := func() {}
 	if !e.skipControl {
 		stopControl, err = e.startControl(ctx)
@@ -356,7 +360,8 @@ func (e *explorer) explore(ctx context.Context) error {
 			continue
 		}
 		e.control.workMu.Lock()
-		if !e.control.autonomous() {
+		ok, since := e.control.autonomousSince()
+		if !ok {
 			e.control.workMu.Unlock()
 			continue
 		}
@@ -364,20 +369,28 @@ func (e *explorer) explore(ctx context.Context) error {
 			// The operator may have moved the player.
 			e.exitFails, e.landerExited = 0, false
 		}
+		work, end := e.control.beginWork(ctx, since)
+		// finish stops a move that a pause abandoned, then releases the work.
+		finish := func() {
+			if end() && e.moving {
+				e.halt()
+			}
+			e.control.workMu.Unlock()
+		}
 		e.observed = false
 		if !e.died && e.pending == nil {
-			if p, err = e.stop(ctx, p); err != nil {
-				e.control.workMu.Unlock()
+			if p, err = e.stop(work, p); err != nil {
+				finish()
 				return err
 			}
 		}
-		if ctx.Err() != nil {
-			e.control.workMu.Unlock()
-			break
+		if work.Err() != nil { // paused or shutting down
+			finish()
+			continue
 		}
 		if e.died || e.pending != nil {
-			out := e.runRoutine(ctx, "recover_from_death", nil, "explorer")
-			e.control.workMu.Unlock()
+			out := e.runRoutine(work, "recover_from_death", nil, "explorer")
+			finish()
 			if !out.OK {
 				wait := explorerRetry
 				if out.Reason == errExplorerCancelled.Error() { // probably crew stop
@@ -391,12 +404,12 @@ func (e *explorer) explore(ctx context.Context) error {
 		}
 		if !e.observed {
 			// Without an observation the explorer may be dead or indoors.
-			e.control.workMu.Unlock()
+			finish()
 			continue
 		}
 		if !e.landerExited && e.indoor(p) {
-			out := e.runRoutine(ctx, "exit_lander", nil, "explorer")
-			e.control.workMu.Unlock()
+			out := e.runRoutine(work, "exit_lander", nil, "explorer")
+			finish()
 			if !out.OK {
 				if e.pause(ctx, explorerRetry) != nil {
 					break
@@ -405,8 +418,9 @@ func (e *explorer) explore(ctx context.Context) error {
 			continue
 		}
 		if len(e.grid.frontier(p, e.jitter)) == 0 {
-			e.control.workMu.Unlock()
-			if e.grid.waiting() {
+			waiting := e.grid.waiting()
+			finish()
+			if waiting {
 				if e.pause(ctx, explorerYield) != nil {
 					break
 				}
@@ -415,13 +429,13 @@ func (e *explorer) explore(ctx context.Context) error {
 			e.logf("explorer complete: %d cells", len(e.grid.Cells))
 			return nil
 		}
-		out := e.runRoutine(ctx, "explore_frontier", map[string]any{"from": p}, "explorer")
-		if ctx.Err() != nil {
-			e.control.workMu.Unlock()
-			break
+		out := e.runRoutine(work, "explore_frontier", map[string]any{"from": p}, "explorer")
+		if work.Err() != nil {
+			finish()
+			continue
 		}
 		if !out.OK && out.Reason == "move unavailable" {
-			e.control.workMu.Unlock()
+			finish()
 			// The game did not answer, or something else cancelled the move.
 			// Neither says anything about the cell, so leave the grid alone.
 			wait := explorerRetry
@@ -440,11 +454,11 @@ func (e *explorer) explore(ctx context.Context) error {
 		e.progress()
 		if time.Since(e.lastSummary) >= explorerSummaryEvery {
 			if err := e.summary(); err != nil {
-				e.control.workMu.Unlock()
+				finish()
 				return err
 			}
 		}
-		e.control.workMu.Unlock()
+		finish()
 	}
 	return nil
 }
@@ -549,6 +563,10 @@ func (e *explorer) tool(ctx context.Context, name string, args any, timeout time
 	guarded := inputAction(name) || name == "respawn"
 	if guarded && inputLocked() {
 		return nil, errInputLocked
+	}
+	// The mailbox writes a request before it looks at ctx, so check first.
+	if guarded && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if args == nil {
 		args = map[string]any{}
@@ -786,6 +804,7 @@ func (e *explorer) loadGrid(current explorerPoint) error {
 }
 
 func (e *explorer) saveGrid() error {
+	e.publish()
 	b, err := json.MarshalIndent(e.grid, "", "  ")
 	if err != nil {
 		return err

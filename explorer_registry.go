@@ -131,11 +131,16 @@ func (e *explorer) runRoutine(ctx context.Context, name string, args map[string]
 			result = RoutineResult{Reason: errExplorerDead.Error()}
 		}
 	}
+	// A pause's cancellation is not the routine failing.
+	if !result.OK && result.Reason != errExplorerDead.Error() && errors.Is(context.Cause(ctx), errExplorerInterrupted) {
+		result.Reason = errExplorerInterrupted.Error()
+	}
 	row := explorerRoutineLog{Time: time.Now().Format(time.RFC3339Nano), Name: name, By: by, RoutineResult: result}
 	e.lastRoutines = append(e.lastRoutines, row)
 	if len(e.lastRoutines) > 5 {
 		e.lastRoutines = e.lastRoutines[len(e.lastRoutines)-5:]
 	}
+	e.publish()
 	b, _ := json.Marshal(row)
 	if err := explorerAppend(e.routinesPath(), b); err != nil {
 		e.logf("explorer routine log write failed")

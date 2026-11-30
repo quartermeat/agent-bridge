@@ -42,6 +42,16 @@ func TestWatchRoutineTriggers(t *testing.T) {
 		{"exit_lander", true, "left lander", ""},
 		{"recover_from_death", true, "recovered", "death"},
 		{"recover_from_death", false, "respawn not confirmed", "death"},
+		// Focus contention and pauses neither count nor break a streak.
+		{"look_around", false, "x", ""},
+		{"look_around", false, "x", ""},
+		{"look_around", false, crewmateFocusFailure, ""},
+		{"look_around", false, errExplorerInterrupted.Error(), ""},
+		{"look_around", false, "x", "routine_failing:look_around"},
+		{"gather_plant", false, crewmateFocusFailure, ""},
+		{"gather_plant", false, crewmateFocusFailure, ""},
+		{"gather_plant", false, crewmateFocusFailure, ""},
+		{"exit_lander", false, crewmateFocusFailure, ""},
 	} {
 		if got := feed(step.name, step.ok, step.reason); got != step.want {
 			t.Fatalf("step %d: got %q want %q", i, got, step.want)
@@ -365,6 +375,65 @@ func TestWatchNoteToolOnlyForWatch(t *testing.T) {
 		if len(lines) != 1 || !bytes.Contains(lines[0], []byte("[actions-needed] need a jump routine")) || crewmateDeathNote(lines[0]) {
 			t.Fatalf("note %q %v", b, err)
 		}
+	}
+}
+
+func TestWatchTurnAutoResumes(t *testing.T) {
+	for _, c := range []struct {
+		name, by, end string
+		want          bool
+	}{
+		{"success", "crewmate", "reply", true},
+		{"failure", "crewmate", "fail", true},
+		{"timeout", "crewmate", "cancel", true},
+		{"human pause", "operator", "reply", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, logDir := watchTestWatcher(t, true)
+			var logs []string
+			w.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+			e := explorerHarness(t, &explorerGame{})
+			explorerSocket(t, e)
+			w.stateDir = e.config.StateDir
+			// This claude waits for the test to say how its turn ends.
+			script := filepath.Join(t.TempDir(), "claude")
+			body := `#!/bin/sh
+cat >/dev/null
+: > "$FAKE_CLAUDE_LOG/started"
+while [ ! -e "$FAKE_CLAUDE_LOG/reply" ] && [ ! -e "$FAKE_CLAUDE_LOG/fail" ]; do sleep 0.01; done
+[ -e "$FAKE_CLAUDE_LOG/fail" ] && exit 1
+echo '{"type":"result","subtype":"success","is_error":false,"result":"spoken reply","session_id":"sess-1"}'
+`
+			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			w.claude.bin = script
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w.offer(time.Now(), newCrewmateTrigger(watchDeath, ""))
+			done := make(chan struct{})
+			go func() { defer close(done); w.drain(ctx) }()
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(logDir, "started")); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("turn did not start")
+				}
+			}
+			if r := explorerControlCall(ctx, w.stateDir, "pause", map[string]any{"by": c.by}); r["paused"] != true {
+				t.Fatal(r)
+			}
+			if c.end == "cancel" {
+				cancel()
+			} else if err := os.WriteFile(filepath.Join(logDir, c.end), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			explorerAwait(t, done, "turn end")
+			if e.control.autonomous() != c.want || strings.Contains(strings.Join(logs, "\n"), "explorer auto-resumed after watch turn") != c.want {
+				t.Fatalf("autonomous=%v logs=%v", e.control.autonomous(), logs)
+			}
+		})
 	}
 }
 
