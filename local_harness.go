@@ -190,6 +190,33 @@ func harnessTools() []map[string]any {
 	return out
 }
 
+func (s *harnessSession) forbidsCommands() bool {
+	if s.JobID == "" || s.Role != "epm" || s.Task == nil {
+		return false
+	}
+	for _, avoided := range s.Task.Avoid {
+		if avoided == "commands" || avoided == "run_command" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *harnessSession) tools() []map[string]any {
+	all := harnessTools()
+	if !s.forbidsCommands() {
+		return all
+	}
+	filtered := make([]map[string]any, 0, len(all)-1)
+	for _, tool := range all {
+		function := tool["function"].(map[string]any)
+		if function["name"] != "run_command" {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
+}
+
 func harnessModels(ctx context.Context, base string) ([]string, map[string]bool, error) {
 	get := func(endpoint string) ([]string, error) {
 		resp, err := ollamaRequest(ctx, http.MethodGet, endpoint, base, nil)
@@ -957,6 +984,7 @@ type carlPerfStats struct {
 	ErrorCategories    map[string]int           `json:"error_categories"`
 	Usage              harnessTokens            `json:"usage"`
 	ModelRequests      int                      `json:"model_requests"`
+	ReportRepairs      int                      `json:"report_repairs"`
 	ModelErrors        map[string]int           `json:"model_errors"`
 	LoopGuards         map[string]int           `json:"loop_guards"`
 	ToolCalls          int                      `json:"tool_calls"`
@@ -1073,6 +1101,8 @@ func (st *carlPerfStats) add(t *carlPerfTurn) {
 			outcome, category, elapsed = e.Outcome, e.ErrorCategory, e.ElapsedMS
 		case "loop_guard":
 			st.LoopGuards[carlPerfValue(e.ErrorCategory, "iteration_limit", "repeated_calls")]++
+		case "report_repair":
+			st.ReportRepairs++
 		case "model_start":
 			requests++
 			if e.WaitMS != nil {
@@ -1202,7 +1232,7 @@ func buildCarlPerf(n int, session string) (*carlPerfReport, error) {
 	}
 	events, err := carlPerfLines(filepath.Join(state, "carl", "events.jsonl"), func(line []byte) bool {
 		var e harnessEvent
-		if json.Unmarshal(line, &e) != nil || e.Version != 1 || e.Time.IsZero() || !carlPerfSessionID.MatchString(e.Session) || !carlPerfSessionID.MatchString(e.Turn) || carlPerfValue(e.Event, "turn_start", "turn_end", "model_start", "model_end", "tool_start", "tool_end", "loop_guard") == "unknown" {
+		if json.Unmarshal(line, &e) != nil || e.Version != 1 || e.Time.IsZero() || !carlPerfSessionID.MatchString(e.Session) || !carlPerfSessionID.MatchString(e.Turn) || carlPerfValue(e.Event, "turn_start", "turn_end", "model_start", "model_end", "tool_start", "tool_end", "loop_guard", "report_repair") == "unknown" {
 			return false
 		}
 		if session == "" || e.Session == session {
@@ -1950,12 +1980,8 @@ func (s *harnessSession) spawnAgent(a map[string]string) string {
 }
 
 func (s *harnessSession) executeTool(ctx context.Context, c harnessCall) string {
-	if s.JobID != "" && s.Role == "epm" && s.Task != nil && c.Function.Name == "run_command" {
-		for _, avoided := range s.Task.Avoid {
-			if avoided == "commands" || avoided == "run_command" {
-				return "error: run_command forbidden by task v1 avoid"
-			}
-		}
+	if c.Function.Name == "run_command" && s.forbidsCommands() {
+		return "error: run_command forbidden by task v1 avoid"
 	}
 	if !s.Write {
 		switch c.Function.Name {
@@ -2212,7 +2238,12 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 	log := s.newTurnLog(diagnostic.Session)
 	diagnostic.Turn = log.base.Turn
 	log.emit(harnessEvent{Event: "turn_start"})
+	unrepaired := ""
 	defer func() {
+		if turnErr != nil {
+			// A failed repair request must not lose the response it was correcting.
+			answer = unrepaired
+		}
 		diagnostic.Time = time.Now().UTC()
 		diagnostic.ElapsedMS = time.Since(started).Milliseconds()
 		diagnostic.Usage = TokenUsage{Input: s.Usage.Input - before.Input, Output: s.Usage.Output - before.Output}
@@ -2240,10 +2271,11 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 	}
 	seen := map[string]int{}
 	forceAnswer, emptyRetried := false, false
+	repairPending, repairAttempted := false, false
 	lastThinking := ""
-	for iteration := 0; iteration < harnessIterations+2; iteration++ {
+	for iteration := 0; iteration < harnessIterations+2 || repairPending; iteration++ {
 		s.compact(limit)
-		forced := forceAnswer || iteration >= harnessIterations-2
+		forced := forceAnswer || repairPending || iteration >= harnessIterations-2
 		if forced && !forceAnswer {
 			s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Answer the user now using information already available. Do not call tools. State uncertainty plainly."})
 			forceAnswer = true
@@ -2262,7 +2294,7 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 		localModelSerial.Lock()
 		request := map[string]any{"model": s.Model, "messages": s.Messages, "stream": true, "options": map[string]any{"num_ctx": limit}}
 		if !forced {
-			request["tools"] = harnessTools()
+			request["tools"] = s.tools()
 		}
 		body, _ := json.Marshal(request)
 		requestCtx, requestCancel := context.WithCancel(ctx)
@@ -2371,8 +2403,24 @@ func (s *harnessSession) turn(ctx context.Context, prompt, base string) (answer 
 		}
 		message.Thinking = ""
 		s.Messages = append(s.Messages, message)
+		if repairPending {
+			repairPending = false
+		} else if s.JobID != "" && s.Task != nil && !repairAttempted && (forced || len(message.ToolCalls) == 0) {
+			// Only format errors are repairable. A tool-free retry cannot create a
+			// missing detail file, so that gate is left to fail on the original report.
+			if err := validateHarnessReport(message.Content, s.Cwd, false); err != nil {
+				unrepaired = message.Content
+				repairAttempted, repairPending, forceAnswer = true, true, true
+				log.emit(harnessEvent{Event: "report_repair"})
+				s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Your final response is not a valid report v2. Reply once with only five flat, unfenced YAML fields: report: v2, status: done|partial|blocked|failed, summary: one sentence, checks: pass|fail|partial|none, detail: an absolute path. Use at most 50 words. Correct only the final response format using information already available. Do not repeat the task, call tools, or change files."})
+				continue
+			}
+		}
 		if forced || len(message.ToolCalls) == 0 {
 			if strings.TrimSpace(message.Content) == "" {
+				if s.JobID != "" && s.Task != nil {
+					return message.Content, nil
+				}
 				if !emptyRetried {
 					emptyRetried, forceAnswer = true, true
 					s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Your last reply had no answer. Respond with a concise plain text answer now, using what you know. Do not call tools."})
@@ -2681,6 +2729,11 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 	j.Usage = &s.Usage
 	if err != nil {
 		fmt.Fprintln(stderr, err)
+		if result != "" {
+			if e := os.WriteFile(j.ResultPath, []byte(result), 0600); e != nil {
+				return e
+			}
+		}
 		j.Status = "failed"
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			j.Status = "halted"

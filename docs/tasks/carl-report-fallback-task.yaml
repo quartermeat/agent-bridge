@@ -1,0 +1,7 @@
+task: v1
+goal: Complete Carl report repair and perf event integration after Codex usage halt.
+owns: [VERSION, local_harness.go, local_harness_test.go, README.md, docs/OLLAMA-HARNESS.md, docs/tasks/carl-report-fallback-report-2026-11-30.md]
+avoid: [other files, running Carl]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: std
+detail: /home/quartermeat/worktrees/agent-bridge-carl-report-fallback/docs/tasks/carl-report-fallback-2026-11-30.md

@@ -732,6 +732,40 @@ func TestCarlPerfAggregatesAndFilters(t *testing.T) {
 	}
 }
 
+func TestCarlPerfReportRepair(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	path := filepath.Join(state, "carl", "events.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	for _, name := range []string{"turn_start", "report_repair", "turn_end"} {
+		e := harnessEvent{Version: 1, Time: at, Event: name, Session: "repair-session", Turn: "repair-turn", Mode: "job", Role: "coder"}
+		if err := appendHarnessJSONL(path, e, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(events), `"content"`) || strings.Contains(string(events), `"prompt"`) {
+		t.Fatalf("event payload: %s %v", events, err)
+	}
+	var out bytes.Buffer
+	if err := carlPerf(nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report carlPerfReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Sources["events"].SkippedLines != 0 || report.Aggregate.ReportRepairs != 1 || len(report.Sessions) != 1 || report.Sessions[0].ReportRepairs != 1 {
+		t.Fatalf("repair stats: %s", out.String())
+	}
+	if strings.Contains(out.String(), `"content"`) || strings.Contains(out.String(), `"prompt"`) {
+		t.Fatalf("unexpected payload: %s", out.String())
+	}
+}
+
 func TestCarlPerfMissingAndPartialLogs(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
@@ -1350,6 +1384,77 @@ func TestHarnessTaskV1ToolGates(t *testing.T) {
 	}
 }
 
+func TestHarnessTaskToolSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, jobID string
+		avoid             []string
+		forbidden         bool
+	}{
+		{"commands", "epm", "task-job", []string{"commands"}, true},
+		{"run_command", "epm", "task-job", []string{"run_command"}, true},
+		{"prose is not a gate", "epm", "task-job", []string{"please avoid commands"}, false},
+		{"coder", "coder", "task-job", []string{"commands"}, false},
+		{"interactive", "epm", "", []string{"commands"}, false},
+		{"non-task", "epm", "task-job", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
+			var task *taskSignals
+			if tc.avoid != nil {
+				task = &taskSignals{Avoid: tc.avoid}
+			}
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/show" {
+					fmt.Fprint(w, `{}`)
+					return
+				}
+				var body struct {
+					Tools []struct {
+						Function struct {
+							Name string `json:"name"`
+						} `json:"function"`
+					} `json:"tools"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				found := map[string]bool{}
+				for _, tool := range body.Tools {
+					found[tool.Function.Name] = true
+				}
+				if found["run_command"] == tc.forbidden || !found["read_file"] || !found["spawn_agent"] {
+					t.Errorf("unexpected tools: %v", found)
+				}
+				requests++
+				if tc.forbidden && requests == 1 {
+					fmt.Fprintln(w, `{"message":{"role":"assistant","tool_calls":[{"function":{"name":"run_command","arguments":{"command":"touch forbidden-marker"}}}]},"done":true}`)
+					return
+				}
+				fmt.Fprintln(w, `{"message":{"role":"assistant","content":"report: v2\nstatus: done\nsummary: Complete.\nchecks: none\ndetail: /tmp/report.md"},"done":true}`)
+			}))
+			defer server.Close()
+			fakeOllama(t, server.Client().Transport.RoundTrip)
+			dir := t.TempDir()
+			s := harnessSession{Model: "m", Cwd: dir, Role: tc.role, JobID: tc.jobID, Task: task, Write: true}
+			answer, err := s.turn(context.Background(), "task", server.URL)
+			if err != nil || !strings.HasPrefix(answer, "report: v2") {
+				t.Fatalf("turn: %q, %v", answer, err)
+			}
+			wantRequests := 1
+			if tc.forbidden {
+				wantRequests = 2
+			}
+			if requests != wantRequests {
+				t.Fatalf("requests: %d", requests)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "forbidden-marker")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("forbidden command ran: %v", err)
+			}
+		})
+	}
+}
+
 func TestHarnessReportValidation(t *testing.T) {
 	dir := t.TempDir()
 	detail := filepath.Join(dir, "docs", "report.md")
@@ -1382,10 +1487,14 @@ func TestHarnessReportValidation(t *testing.T) {
 
 func TestHarnessTaskV1JobResultGate(t *testing.T) {
 	for _, tc := range []struct {
-		name, result, want string
+		name, first, second, result, want string
+		requests                          int
+		secondCall                        bool
 	}{
-		{"invalid", "Plain prose", "failed"},
-		{"valid", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "completed"},
+		{"invalid then invalid", "Plain prose", "Still prose", "Still prose", "failed", 2, false},
+		{"invalid then valid", "Plain prose", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "completed", 2, false},
+		{"repair ignores emitted tool", "Plain prose", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "completed", 2, true},
+		{"valid first", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "completed", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, dir := t.TempDir(), t.TempDir()
@@ -1398,12 +1507,32 @@ func TestHarnessTaskV1JobResultGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := strings.ReplaceAll(tc.result, "DETAIL", detail)
+			var requests int
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/show" {
 					fmt.Fprint(w, `{}`)
 					return
 				}
-				b, _ := json.Marshal(map[string]any{"message": map[string]any{"role": "assistant", "content": result}, "done": true})
+				var request struct {
+					Tools    []any            `json:"tools"`
+					Messages []harnessMessage `json:"messages"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+				}
+				requests++
+				answer := strings.ReplaceAll(tc.first, "DETAIL", detail)
+				if requests == 2 {
+					if len(request.Tools) != 0 || !strings.Contains(request.Messages[len(request.Messages)-1].Content, "Correct only the final response format") {
+						t.Errorf("repair request has tools or missing reminder: %+v", request)
+					}
+					answer = strings.ReplaceAll(tc.second, "DETAIL", detail)
+				}
+				message := map[string]any{"role": "assistant", "content": answer}
+				if tc.secondCall && requests == 2 {
+					message["tool_calls"] = []any{map[string]any{"function": map[string]any{"name": "write_file", "arguments": map[string]string{"path": detail, "content": "changed"}}}}
+				}
+				b, _ := json.Marshal(map[string]any{"message": message, "done": true, "prompt_eval_count": 3, "eval_count": 2})
 				fmt.Fprintln(w, string(b))
 			}))
 			defer server.Close()
@@ -1422,11 +1551,77 @@ func TestHarnessTaskV1JobResultGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			b, err := os.ReadFile(j.ResultPath)
-			if err != nil || string(b) != result || j.Status != tc.want {
+			if err != nil || string(b) != result || j.Status != tc.want || requests != tc.requests || j.Usage.Input != int64(3*requests) {
 				t.Fatalf("raw result %q, err %v, status %s, problem %s", b, err, j.Status, j.Error)
+			}
+			written, err := os.ReadFile(detail)
+			if err != nil || string(written) != "details" {
+				t.Fatalf("repair executed tool: %q, %v", written, err)
+			}
+			events, err := os.ReadFile(filepath.Join(state, "carl", "events.jsonl"))
+			if err != nil || strings.Count(string(events), `"event":"report_repair"`) != tc.requests-1 {
+				t.Fatalf("repair events: %s, %v", events, err)
 			}
 			if tc.want == "failed" && !strings.Contains(j.Error, "invalid report v2") {
 				t.Fatal(j.Error)
+			}
+			perf, err := buildCarlPerf(20, "")
+			if err != nil || perf.Sources["events"].SkippedLines != 0 || perf.Aggregate.ReportRepairs != tc.requests-1 || perf.Aggregate.ModelRequests != tc.requests {
+				t.Fatalf("perf from emitted events: %+v, %v", perf, err)
+			}
+		})
+	}
+}
+
+func TestHarnessReportRepairLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, status, problem string
+		requests                     int
+	}{
+		// The second reply would pass the gate by downgrading status.
+		{"missing detail is not repaired", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "failed", "detail file does not exist", 1},
+		{"failed repair request keeps first response", "Plain prose", "failed", "Ollama HTTP 500", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, dir := t.TempDir(), t.TempDir()
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+			first := strings.ReplaceAll(tc.first, "DETAIL", filepath.Join(dir, "docs", "report.md"))
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/show" {
+					fmt.Fprint(w, `{}`)
+					return
+				}
+				requests++
+				content := first
+				if requests > 1 {
+					if tc.name == "failed repair request keeps first response" {
+						http.Error(w, "unavailable", http.StatusInternalServerError)
+						return
+					}
+					content = "report: v2\nstatus: partial\nsummary: Downgraded.\nchecks: none\ndetail: /tmp/report.md"
+				}
+				b, _ := json.Marshal(map[string]any{"message": map[string]any{"role": "assistant", "content": content}, "done": true})
+				fmt.Fprintln(w, string(b))
+			}))
+			defer server.Close()
+			fakeOllama(t, server.Client().Transport.RoundTrip)
+			t.Setenv("OLLAMA_HOST", server.URL)
+			jobDir := filepath.Join(state, "jobs", "task-job")
+			if err := os.MkdirAll(jobDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			j := Job{ID: "task-job", Agent: "carl", Role: "epm", Model: "m", Cwd: dir, Sandbox: "workspace-write", TimeLimit: "1m", ResultPath: filepath.Join(jobDir, "result.txt")}
+			if err := writeJob(j); err != nil {
+				t.Fatal(err)
+			}
+			prompt := []byte("task: v1\ngoal: Write report\nowns: [docs/report.md]\nchecks: [review]\ndetail: /tmp/task.md\n")
+			if err := runOllamaJob(&j, prompt, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(j.ResultPath)
+			if err != nil || string(b) != first || j.Status != tc.status || !strings.Contains(j.Error, tc.problem) || requests != tc.requests {
+				t.Fatalf("raw result %q, err %v, requests %d, status %s, problem %s", b, err, requests, j.Status, j.Error)
 			}
 		})
 	}

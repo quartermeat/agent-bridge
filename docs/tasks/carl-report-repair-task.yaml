@@ -1,0 +1,7 @@
+task: v1
+goal: Hide forbidden tools from Carl EPM jobs and retry malformed reports once without tools.
+owns: [local_harness.go, local_harness_test.go, README.md, docs/OLLAMA-HARNESS.md, VERSION, docs/tasks/carl-report-repair-report-2026-11-30.md]
+avoid: [other files, running Carl]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: std
+detail: /home/quartermeat/worktrees/agent-bridge-carl-report-repair/docs/tasks/carl-report-repair-2026-11-30.md

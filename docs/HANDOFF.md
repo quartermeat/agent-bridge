@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v0.44.0 Carl report repair and dedicated GPU plan (2026-11-30)
+
+Carl task v1 EPM jobs with `avoid: [commands]` no longer advertise `run_command` to Ollama; a runtime denial remains. A malformed report gets one tool-free formatting retry, counted by `carl perf` as `report_repairs`. A missing or outside detail file still fails without a retry. Go tests, vet, and formatting passed in the fallback worker; installation and a fresh live EPM smoke are next. See `docs/tasks/carl-report-fallback-report-2026-11-30.md` and `docs/tasks/carl-smoke2-review-2026-11-30.md`.
+
+The owner wants to add an RTX 3060 for dedicated Carl inference beside the installed RTX 3090 Ti. The observed motherboard has a second physical x16 slot wired at PCIe 2.0 x4. Check case clearance, PSU model and native power leads, exact 3060 model/VRAM, and x1 slot occupancy before installation. See `docs/tasks/carl-dedicated-rtx3060-2026-11-30.md`. No hardware or service settings have changed.
+
 ## v0.42.0 Carl task gates (2026-11-30)
 
 Carl EPM task v1 jobs now enforce explicit `avoid: [commands]`/`run_command` restrictions and exact owned document paths before tool execution. Task v1 results must have valid unfenced report v2 YAML; invalid results are preserved and the job is marked failed. The v0.41.0 Carl binary is installed for new sessions, and a separate terminal smoke test confirmed the admin-command denial path. See `docs/tasks/carl-job-gates-report-2026-11-30.md`, `carl-v041-install-report-2026-11-30.md`, and `carl-admin-live-2026-11-30.md`. Install v0.42.0 binaries and repeat the EPM smoke task to validate these gates live.

@@ -1,0 +1,9 @@
+# Carl report repair usage-limit fallback
+
+Role: coding worker (Claude usage-limit fallback). Fresh job continuing halted Codex job `20261130T221024-3091179`. Its bridge record says `halt.kind: usage_limit`, `code: usage_limit_exceeded`; event log evidence: `/home/quartermeat/.local/state/agent-bridge/jobs/20261130T221024-3091179/events.jsonl`. Preserve the partial work already applied in this isolated worktree. Do not commit, install, restart Carl, or edit unrelated files.
+
+Main advanced to v0.43.0 with unrelated explorer work, so prepare `VERSION` as 0.44.0. Own `VERSION`, `local_harness.go`, `local_harness_test.go`, `README.md`, `docs/OLLAMA-HARNESS.md`, and `docs/tasks/carl-report-fallback-report-2026-11-30.md`. Avoid all other files. The staged patch hides forbidden `run_command` from model tool schemas for task v1 EPM jobs, retains runtime denial, and gives one tool-free report-format retry. The later partial patch adds fixed `report_repair` event recognition and counts in `carl perf`. Review both against the original task documents in `docs/tasks/`; make scoped corrections if necessary.
+
+Verify a valid first report never retries; invalid first/valid second succeeds without tools in the second request; invalid both fails while preserving the raw result; forbidden tools are absent and runtime denial remains; `carl perf` accepts `report_repair` with `skipped_lines: 0` and aggregate/session count. Tests must use fake Ollama, no real model or private archive. Run `gofmt -l .`, `go test ./...`, `go vet ./...`, `git diff --check`, and `git diff --cached --check`. Write a detailed report listing files, checks, and open items.
+
+Final reply exactly report v2 YAML under 50 words, no fence/prose, with detail `/home/quartermeat/worktrees/agent-bridge-carl-report-fallback/docs/tasks/carl-report-fallback-report-2026-11-30.md`.

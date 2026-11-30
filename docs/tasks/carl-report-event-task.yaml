@@ -1,0 +1,7 @@
+task: v1
+goal: Make Carl report-repair events visible in carl perf without skipped lines.
+owns: [local_harness.go, local_harness_test.go, docs/OLLAMA-HARNESS.md, docs/tasks/carl-report-event-report-2026-11-30.md]
+avoid: [other files, VERSION, running Carl]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: quick
+detail: /home/quartermeat/worktrees/agent-bridge-carl-report-int/docs/tasks/carl-report-event-2026-11-30.md
