@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.42.0 Carl task gates (2026-11-30)
+
+Carl EPM task v1 jobs now enforce explicit `avoid: [commands]`/`run_command` restrictions and exact owned document paths before tool execution. Task v1 results must have valid unfenced report v2 YAML; invalid results are preserved and the job is marked failed. The v0.41.0 Carl binary is installed for new sessions, and a separate terminal smoke test confirmed the admin-command denial path. See `docs/tasks/carl-job-gates-report-2026-11-30.md`, `carl-v041-install-report-2026-11-30.md`, and `carl-admin-live-2026-11-30.md`. Install v0.42.0 binaries and repeat the EPM smoke task to validate these gates live.
+
 ## v0.41.0 Carl interactive context (2026-11-30)
 
 Interactive Carl now loads the private handoff archive's `README.md` and `20-context/handoff-notes.md` into its first system message when the files are present. Bridge jobs and prompt-file sessions do not receive this context. Tests use fixtures and verify the context stays out of audit and performance logs. The installed v0.37.0 Carl and bridge binaries remain in place; this feature needs a new build and a fresh Carl launch. The v0.37.0 installation task and report are in `docs/tasks/`.

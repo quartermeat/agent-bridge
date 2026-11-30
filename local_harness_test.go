@@ -1273,6 +1273,165 @@ func TestHarnessJobResult(t *testing.T) {
 	}
 }
 
+func TestHarnessTaskV1ToolGates(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	if err := os.Mkdir(filepath.Join(dir, "docs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	task := parseTaskSignals([]byte("task: v1\nowns: [docs/report.md]\navoid: [commands]\nchecks: [review]\ndetail: /tmp/task.md\n"))
+	s := harnessSession{Cwd: dir, Role: "epm", JobID: "task-job", Write: true, Task: &task}
+	call := func(name string, args map[string]string) string {
+		b, _ := json.Marshal(args)
+		c := harnessCall{}
+		c.Function.Name, c.Function.Arguments = name, b
+		return s.tool(context.Background(), c)
+	}
+	marker := filepath.Join(dir, "ran")
+	if got := call("run_command", map[string]string{"command": "touch " + marker}); got != "error: run_command forbidden by task v1 avoid" {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("forbidden command ran: %v", err)
+	}
+	if got := call("write_file", map[string]string{"path": "docs/report.md", "content": "one"}); got != "ok" {
+		t.Fatal(got)
+	}
+	for _, path := range []string{"docs/other.md", "../outside.md", "docs/../outside.md"} {
+		if got := call("write_file", map[string]string{"path": path, "content": "bad"}); got != "error: document path outside task v1 owns" {
+			t.Fatalf("%s: %s", path, got)
+		}
+	}
+	if err := os.Symlink(filepath.Join(dir, "docs", "report.md"), filepath.Join(dir, "alias.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("edit_file", map[string]string{"path": "alias.md", "old": "one", "new": "two"}); got != "ok" {
+		t.Fatal(got)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "docs", "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("write_file", map[string]string{"path": "docs/escape/report.md", "content": "bad"}); got != "error: document path outside task v1 owns" {
+		t.Fatal(got)
+	}
+	if got := call("run_command", map[string]string{"command": "pwd"}); got != "error: run_command forbidden by task v1 avoid" {
+		t.Fatal(got)
+	}
+	task.Avoid = []string{"run_command"}
+	if got := call("run_command", map[string]string{"command": "pwd"}); got != "error: run_command forbidden by task v1 avoid" {
+		t.Fatal(got)
+	}
+	task.Avoid = []string{"tests"}
+	if got := call("run_command", map[string]string{"command": "pwd"}); strings.TrimSpace(got) != dir {
+		t.Fatal(got)
+	}
+	audit, err := harnessAuditPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry map[string]any
+	if err := json.Unmarshal(bytes.Split(b, []byte{'\n'})[0], &entry); err != nil || entry["tool"] != "run_command" || entry["outcome"] != "error: run_command forbidden by task v1 avoid" {
+		t.Fatalf("attempt missing from audit: %v %v", entry, err)
+	}
+	task.Owns = []string{"docs/*.md"}
+	if got := call("write_file", map[string]string{"path": "docs/report.md", "content": "bad"}); got != "error: document path outside task v1 owns" {
+		t.Fatal(got)
+	}
+	task.Owns = []string{"docs/dangling.md"}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "outside.md"), filepath.Join(dir, "docs", "dangling.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got := call("write_file", map[string]string{"path": "docs/dangling.md", "content": "bad"}); got != "error: document path outside task v1 owns" {
+		t.Fatal(got)
+	}
+}
+
+func TestHarnessReportValidation(t *testing.T) {
+	dir := t.TempDir()
+	detail := filepath.Join(dir, "docs", "report.md")
+	if err := os.Mkdir(filepath.Dir(detail), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(detail, []byte("details"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	valid := "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: " + detail
+	for _, tc := range []struct {
+		name, report string
+		valid        bool
+	}{
+		{"valid", valid, true},
+		{"fenced", "```yaml\n" + valid + "\n```", false},
+		{"missing", "report: v2\nstatus: done", false},
+		{"duplicate", valid + "\nstatus: done", false},
+		{"bad status", strings.Replace(valid, "status: done", "status: success", 1), false},
+		{"outside detail", strings.Replace(valid, detail, filepath.Join(t.TempDir(), "report.md"), 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateHarnessReport(tc.report, dir, true)
+			if (err == nil) != tc.valid {
+				t.Fatalf("validation: %v", err)
+			}
+		})
+	}
+}
+
+func TestHarnessTaskV1JobResultGate(t *testing.T) {
+	for _, tc := range []struct {
+		name, result, want string
+	}{
+		{"invalid", "Plain prose", "failed"},
+		{"valid", "report: v2\nstatus: done\nsummary: Wrote the report.\nchecks: pass\ndetail: DETAIL", "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, dir := t.TempDir(), t.TempDir()
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+			detail := filepath.Join(dir, "docs", "report.md")
+			if err := os.Mkdir(filepath.Dir(detail), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(detail, []byte("details"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result := strings.ReplaceAll(tc.result, "DETAIL", detail)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/show" {
+					fmt.Fprint(w, `{}`)
+					return
+				}
+				b, _ := json.Marshal(map[string]any{"message": map[string]any{"role": "assistant", "content": result}, "done": true})
+				fmt.Fprintln(w, string(b))
+			}))
+			defer server.Close()
+			fakeOllama(t, server.Client().Transport.RoundTrip)
+			t.Setenv("OLLAMA_HOST", server.URL)
+			jobDir := filepath.Join(state, "jobs", "task-job")
+			if err := os.MkdirAll(jobDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			j := Job{ID: "task-job", Agent: "carl", Role: "epm", Model: "m", Cwd: dir, Sandbox: "workspace-write", TimeLimit: "1m", ResultPath: filepath.Join(jobDir, "result.txt")}
+			if err := writeJob(j); err != nil {
+				t.Fatal(err)
+			}
+			prompt := []byte("task: v1\ngoal: Write report\nowns: [docs/report.md]\nchecks: [review]\ndetail: /tmp/task.md\n")
+			if err := runOllamaJob(&j, prompt, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(j.ResultPath)
+			if err != nil || string(b) != result || j.Status != tc.want {
+				t.Fatalf("raw result %q, err %v, status %s, problem %s", b, err, j.Status, j.Error)
+			}
+			if tc.want == "failed" && !strings.Contains(j.Error, "invalid report v2") {
+				t.Fatal(j.Error)
+			}
+		})
+	}
+}
+
 func TestHarnessRangesAliasAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	s := harnessSession{Cwd: dir}

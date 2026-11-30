@@ -59,6 +59,7 @@ type harnessMessage struct {
 }
 type harnessSession struct {
 	Model, Cwd, Role, JobID string
+	Task                    *taskSignals  // only a bridge job with a task v1 envelope
 	SpoolDir                string        // test override; empty uses the launcher spool
 	SpawnStatusTimeout      time.Duration // test override; zero waits up to ten seconds
 	Write, Interactive      bool
@@ -264,6 +265,134 @@ func harnessPath(cwd, path string, create bool) (string, string, error) {
 		return "", "", err
 	}
 	return path, rel, nil
+}
+
+// canonicalHarnessPath resolves existing symlinks, including a new file's
+// parent. Write calls still use the original path, so the caller must check
+// the resolved result before opening it.
+func canonicalHarnessPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("dangling symlink")
+		}
+		parent, parentErr := filepath.EvalSymlinks(filepath.Dir(path))
+		if parentErr != nil {
+			return "", parentErr
+		}
+		return filepath.Join(parent, filepath.Base(path)), nil
+	}
+	return resolved, err
+}
+
+func harnessOwnedDocument(cwd, path string, owns []string) bool {
+	lexical, err := filepath.Rel(filepath.Clean(cwd), filepath.Clean(path))
+	if err != nil || !documentPath(lexical) {
+		return false
+	}
+	base, err := canonicalHarnessPath(cwd)
+	if err != nil {
+		return false
+	}
+	target, err := canonicalHarnessPath(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil || !documentPath(rel) {
+		return false
+	}
+	for _, own := range owns {
+		if own == "" || strings.ContainsAny(own, "*?[]") {
+			continue // patterns have no implicit expansion
+		}
+		candidate, _, err := harnessPath(cwd, own, false)
+		if err != nil {
+			continue
+		}
+		ownedRel, err := filepath.Rel(filepath.Clean(cwd), filepath.Clean(candidate))
+		if err != nil || !documentPath(ownedRel) {
+			continue
+		}
+		candidate, err = canonicalHarnessPath(candidate)
+		if err == nil && candidate == target {
+			return true
+		}
+	}
+	return false
+}
+
+func validateHarnessReport(result, cwd string, requireDetail bool) error {
+	if len(strings.Fields(result)) > 50 {
+		return errors.New("report exceeds 50 words")
+	}
+	fields := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(result), "\n") {
+		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			return errors.New("expected five flat YAML fields without blank lines")
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok || (key != "report" && key != "status" && key != "summary" && key != "checks" && key != "detail") {
+			return errors.New("expected unfenced report v2 YAML fields")
+		}
+		if _, duplicate := fields[key]; duplicate {
+			return fmt.Errorf("duplicate %s field", key)
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return fmt.Errorf("empty %s field", key)
+		}
+		if strings.HasPrefix(value, "\"") {
+			unquoted, err := strconv.Unquote(value)
+			if err != nil {
+				return fmt.Errorf("invalid %s scalar", key)
+			}
+			value = unquoted
+		} else if strings.HasPrefix(value, "'") {
+			if len(value) < 2 || !strings.HasSuffix(value, "'") {
+				return fmt.Errorf("invalid %s scalar", key)
+			}
+			value = strings.ReplaceAll(value[1:len(value)-1], "''", "'")
+		} else if strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "#") || strings.Contains(value, ": ") {
+			return fmt.Errorf("invalid %s scalar", key)
+		}
+		fields[key] = value
+	}
+	if len(fields) != 5 || fields["report"] != "v2" {
+		return errors.New("missing fields or report is not v2")
+	}
+	switch fields["status"] {
+	case "done", "partial", "blocked", "failed":
+	default:
+		return errors.New("invalid status field")
+	}
+	switch fields["checks"] {
+	case "pass", "fail", "partial", "none":
+	default:
+		return errors.New("invalid checks field")
+	}
+	if !filepath.IsAbs(fields["detail"]) {
+		return errors.New("detail must be an absolute path")
+	}
+	if requireDetail && fields["status"] == "done" {
+		base, err := canonicalHarnessPath(cwd)
+		if err != nil {
+			return fmt.Errorf("worktree path: %w", err)
+		}
+		detail, err := canonicalHarnessPath(fields["detail"])
+		if err != nil {
+			return errors.New("detail file does not exist")
+		}
+		rel, err := filepath.Rel(base, detail)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return errors.New("detail file is outside job worktree")
+		}
+		info, err := os.Stat(detail)
+		if err != nil || !info.Mode().IsRegular() {
+			return errors.New("detail file does not exist as a regular file")
+		}
+	}
+	return nil
 }
 
 func harnessAuditPath() (string, error) {
@@ -1821,6 +1950,13 @@ func (s *harnessSession) spawnAgent(a map[string]string) string {
 }
 
 func (s *harnessSession) executeTool(ctx context.Context, c harnessCall) string {
+	if s.JobID != "" && s.Role == "epm" && s.Task != nil && c.Function.Name == "run_command" {
+		for _, avoided := range s.Task.Avoid {
+			if avoided == "commands" || avoided == "run_command" {
+				return "error: run_command forbidden by task v1 avoid"
+			}
+		}
+	}
 	if !s.Write {
 		switch c.Function.Name {
 		case "write_file", "edit_file":
@@ -1884,6 +2020,11 @@ func (s *harnessSession) executeTool(ctx context.Context, c harnessCall) string 
 		p, _, err := harnessPath(s.Cwd, path, c.Function.Name == "write_file")
 		if err != nil {
 			return fail(err)
+		}
+		if s.JobID != "" && s.Role == "epm" && s.Task != nil && len(s.Task.Owns) > 0 {
+			if !harnessOwnedDocument(s.Cwd, p, s.Task.Owns) {
+				return "error: document path outside task v1 owns"
+			}
 		}
 		content := a["content"]
 		if c.Function.Name == "edit_file" {
@@ -2528,6 +2669,10 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 		return err
 	}
 	s := harnessSession{Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events, Warnings: stderr}
+	if strings.TrimSpace(strings.SplitN(string(prompt), "\n", 2)[0]) == "task: v1" {
+		signals := parseTaskSignals(prompt)
+		s.Task = &signals
+	}
 	j.Status = "running"
 	if err := writeJob(*j); err != nil {
 		return err
@@ -2543,9 +2688,15 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 		}
 		j.Error = err.Error()
 	} else {
-		j.Status = "completed"
 		if e := os.WriteFile(j.ResultPath, []byte(result), 0600); e != nil {
 			return e
+		}
+		j.Status = "completed"
+		if s.Task != nil {
+			if e := validateHarnessReport(result, j.Cwd, j.Role == "epm" && j.Sandbox == "workspace-write" && len(s.Task.Owns) > 0); e != nil {
+				j.Status, j.Error = "failed", "invalid report v2: "+e.Error()
+				fmt.Fprintln(stderr, j.Error)
+			}
 		}
 	}
 	return writeJob(*j)
