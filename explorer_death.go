@@ -261,6 +261,16 @@ func (e *explorer) recoverFromDeath(ctx context.Context) RoutineResult {
 // recoverAlive leaves the lander, returns to the death site and collects drops.
 // e.pending stays set while another attempt is worthwhile.
 func (e *explorer) recoverAlive(ctx context.Context, generation uint64) RoutineResult {
+	d := e.pending
+	inside := d.hasLoc && !e.landerExited && e.nearLander(ctx, d.loc)
+	earlyCollected, earlyFound := 0, 0
+	if inside {
+		collected, found, err := e.collectDrops(ctx, d, generation)
+		if err != nil {
+			return e.recoverRetry(ctx, generation, err)
+		}
+		earlyCollected, earlyFound = collected, found
+	}
 	if !e.landerExited {
 		if out := e.runRoutine(ctx, "exit_lander", nil, "explorer"); !out.OK {
 			if out.Reason == errExplorerDead.Error() {
@@ -269,7 +279,10 @@ func (e *explorer) recoverAlive(ctx context.Context, generation uint64) RoutineR
 			return RoutineResult{Reason: "exit_lander failed", Evidence: map[string]any{"exit": out.Reason}}
 		}
 	}
-	d := e.pending
+	if inside {
+		e.pending = nil
+		return RoutineResult{OK: true, Reason: "recovered", Evidence: map[string]any{"drops": earlyFound, "pressed": earlyCollected}}
+	}
 	if !d.hasLoc {
 		e.pending = nil
 		e.deathNote("actions-needed", "respawned, but the death location is unknown; dropped items not recovered")
@@ -311,8 +324,7 @@ func (e *explorer) deathNote(kind, value string) {
 	}
 }
 
-// collectDrops walks to each death drop near the death site, presses E and notes
-// what happened. It reports how many drops it pressed E on and how many exist.
+// collectDrops walks to each death drop and takes everything from its storage UI.
 func (e *explorer) collectDrops(ctx context.Context, d *explorerDeath, generation uint64) (int, int, error) {
 	result, err := e.tool(ctx, "death_site", map[string]any{"radius_m": explorerDeathDropM}, crewmateToolTimeout)
 	if err != nil {
@@ -339,31 +351,12 @@ func (e *explorer) collectDrops(ctx context.Context, d *explorerDeath, generatio
 			continue
 		}
 		found++
-		reached, err := e.walkTo(ctx, loc, 1.5, 1, generation)
-		if err != nil {
-			return pressed, found, err
-		}
-		if !reached {
-			e.deathNote("actions-needed", fmt.Sprintf("could not reach dropped items (%s) at %.1f,%.1f m", row.Class, loc.X, loc.Y))
-			continue
-		}
-		if _, err := e.tool(ctx, "look_at", map[string]any{"x": loc.X, "y": loc.Y, "z": loc.Z}, crewmateToolTimeout); err != nil {
-			return pressed, found, err
-		}
-		before, beforeErr := e.inventoryCount(ctx)
-		if err := e.pressKey(ctx, "e"); err != nil {
-			return pressed, found, err
+		out := e.lootContainer(ctx, explorerActor{Class: row.Class, Name: row.Name, Loc: loc})
+		if !out.OK {
+			return pressed, found, errors.New(out.Reason)
 		}
 		pressed++
-		if err := e.pause(ctx, time.Second); err != nil {
-			return pressed, found, err
-		}
-		after, afterErr := e.inventoryCount(ctx)
-		outcome := "pickup unverified"
-		if beforeErr == nil && afterErr == nil && after > before {
-			outcome = fmt.Sprintf("inventory +%.0f", after-before)
-		}
-		e.deathNote("progress", fmt.Sprintf("pressed E on %s at %.1f,%.1f m: %s", row.Class, loc.X, loc.Y, outcome))
+		e.deathNote("progress", fmt.Sprintf("looted %s at %.1f,%.1f m: %s", row.Class, loc.X, loc.Y, out.Reason))
 	}
 	if found == 0 {
 		e.deathNote("progress", fmt.Sprintf("reached the death site at %.1f,%.1f m; no dropped items found", d.loc.X, d.loc.Y))

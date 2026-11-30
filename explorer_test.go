@@ -32,6 +32,8 @@ type explorerGame struct {
 	hook func(string, map[string]any) (any, bool)
 }
 
+type explorerFakeError string
+
 func explorerShift(values *[]float64, fallback float64) float64 {
 	if len(*values) == 0 {
 		return fallback
@@ -76,6 +78,8 @@ func (g *explorerGame) respond(name string, raw json.RawMessage) any {
 		return map[string]any{"items": []any{map[string]any{"name": "unresolved item", "count": explorerShift(&g.items, 1)}}}
 	case "quests":
 		return map[string]any{"objectives": append([]any{}, g.quests...)}
+	case "hotbar_assign", "hotbar_use":
+		return explorerFakeError("tool disabled")
 	}
 	return map[string]any{}
 }
@@ -502,7 +506,12 @@ func explorerFakeMailbox(t *testing.T, mailbox string, respond func(string, json
 				if json.Unmarshal(line, &req) != nil || req.ID == "" {
 					continue
 				}
-				_ = crewmateAppend(filepath.Join(mailbox, "resp.jsonl"), map[string]any{"v": 1, "id": req.ID, "ok": true, "result": respond(req.Tool, req.Args)})
+				result := respond(req.Tool, req.Args)
+				if msg, bad := result.(explorerFakeError); bad {
+					_ = crewmateAppend(filepath.Join(mailbox, "resp.jsonl"), map[string]any{"v": 1, "id": req.ID, "ok": false, "error": string(msg)})
+				} else {
+					_ = crewmateAppend(filepath.Join(mailbox, "resp.jsonl"), map[string]any{"v": 1, "id": req.ID, "ok": true, "result": result})
+				}
 			}
 		}
 	}()

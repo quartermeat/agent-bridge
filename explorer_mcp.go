@@ -54,6 +54,7 @@ func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox,
 		}
 	}
 	tools = append(tools, explorerOperatorTools...)
+	tools = append(tools, explorerAngelTools[:3]...)
 	frame := &captainFrame{}
 	var inputMu sync.Mutex
 	return serveMailboxMCP(ctx, in, out, mailbox, "explorer", tools, func(ctx context.Context, name string, raw json.RawMessage) map[string]any {
@@ -65,6 +66,12 @@ func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox,
 		if name == "screenshot" || name == "key" || name == "click" || name == "mouse_look" || name == "move_mouse" || name == "click_at" {
 			inputMu.Lock()
 			defer inputMu.Unlock()
+		}
+		if name == "hotbar" {
+			return crewmateCallGame(ctx, mailbox, name, raw)
+		}
+		if name == "hotbar_assign" || name == "hotbar_use" {
+			return inputGuardedAction(ctx, mailbox, func(ctx context.Context) map[string]any { return crewmateCallGame(ctx, mailbox, name, raw) })
 		}
 		return captainCall(ctx, mailbox, defaultCaptainNotes(state), realCaptainCommand, frame, name, raw)
 	})

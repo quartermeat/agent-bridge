@@ -89,9 +89,9 @@ The optional user daemon is `packaging/agent-bridge-voice.service`. Install it u
 
 `agent-bridge crewmate` connects the StarRupture UE4SS Crewmate mod's file mailbox to a separate Claude Code session. The default mailbox is `~/.steam/debian-installation/steamapps/common/StarRupture/StarRupture/Binaries/Win64/ue4ss/Mods/Crewmate/mailbox/`; `--mailbox DIR` overrides it. The bridge waits if the game or mailbox is absent. It begins at the end of `say.jsonl`, so old utterances are not replayed. Each new `crew <text>` console line receives a `thinking…` status and then a reply or fixed error in `reply.jsonl`. Use `--notes PATH` to share a different Captain notes file.
 
-By default Claude sees read-only game and explorer monitoring tools: `game_state`, `player_state`, `inventory`, `containers`, `quests`, `bindings`, `drone_state`, `nearby`, `find`, `inspect`, `snapshot`, `game_notes`, `explorer_status`, and `map_query`. Game read tools send allowlisted requests to the game and wait up to five seconds. `snapshot` reads cached state and `game_notes` reads shared learned facts from the Captain notes file, optionally filtering lines with `query` and `limit`; output is capped at 16 KB. Built-in file, shell, and web tools are disabled. The Claude session ID is stored privately at `~/.local/state/agent-bridge/crewmate/claude-session-id` (override the state root with `--state-dir DIR`). The journal records turn events and fixed failure labels without player or reply text.
+By default Claude sees read-only game and explorer monitoring tools: `game_state`, `player_state`, `inventory`, `hotbar`, `containers`, `quests`, `bindings`, `drone_state`, `nearby`, `find`, `inspect`, `snapshot`, `game_notes`, `explorer_status`, and `map_query`. Game read tools send allowlisted requests to the game and wait up to five seconds. `snapshot` reads cached state and `game_notes` reads shared learned facts from the Captain notes file, optionally filtering lines with `query` and `limit`; output is capped at 16 KB. Built-in file, shell, and web tools are disabled. The Claude session ID is stored privately at `~/.local/state/agent-bridge/crewmate/claude-session-id` (override the state root with `--state-dir DIR`). The journal records turn events and fixed failure labels without player or reply text.
 
-Start `agent-bridge crewmate --angel` to enable `explorer_pause`, `explorer_resume`, `explorer_run_routine`, `explorer_set_mode`, and `explorer_list_routines`. Angel mode tells the crewmate to pause the explorer before acting, resume afterward, and tell the player what it did. Routine commands are recorded with `by: "crewmate"`. The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it under `~/.config/systemd/user/`, reload systemd, and enable it when you want the channel available after login. Check it with `systemctl --user status agent-bridge-crewmate.service` and `journalctl --user -u agent-bridge-crewmate.service`.
+Start `agent-bridge crewmate --angel` to enable `explorer_pause`, `explorer_resume`, `explorer_run_routine`, `explorer_set_mode`, `explorer_list_routines`, `hotbar`, `hotbar_assign`, and `hotbar_use`. Angel mode tells the crewmate to pause the explorer before acting, resume afterward, and tell the player what it did. Routine commands are recorded with `by: "crewmate"`. The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it under `~/.config/systemd/user/`, reload systemd, and enable it when you want the channel available after login. Check it with `systemctl --user status agent-bridge-crewmate.service` and `journalctl --user -u agent-bridge-crewmate.service`.
 
 **Watch mode.** `agent-bridge crewmate --angel --watch [--watch-every 5m]` monitors the explorer locally and starts a Claude turn only on a trigger. It follows new lines in `<state>/explorer/routines.jsonl` and the notes file (old entries are skipped) and, every 30 s, reads explorer status from the control socket and the mailbox `state.json`.
 
@@ -119,7 +119,7 @@ Captain sees only its MCP tools: the crewmate read tools, bounded game actions (
 
 ```
 agent-bridge explorer [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--cell-m 40] [--radius-m 400]
-  [--minutes N] [--home x,y] [--food-key 4] [--harvest-seconds 30]
+  [--minutes N] [--home x,y] [--food-key 4] [--food-items Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb] [--harvest-seconds 30]
   [--mode autonomous|manual]
 ```
 
@@ -136,7 +136,9 @@ It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is vi
 | `look_around` | On operator request | Turns eight times and returns the union of nearby actors. |
 | `explore_frontier` | Autonomous travel or operator request | Attempts one grid cell and saves its outcome. |
 | `status_report` | On operator request | Reports vitals, location, quests, and the last five routine results. |
-| `eat` | Health, hydration or calories below 30% | Presses `--food-key` for 150 ms and re-checks. Put food on that hotbar slot first. After 2 failures in a row, the automatic reflex waits 5 minutes, and again after each further failure. "No food on hotbar" is noted once per run. |
+| `eat` | Health, hydration or calories below 30% | Assigns each `--food-items` candidate to the `--food-key` slot and uses it through the mod; a vital increase confirms success. If all candidates are absent, reports `no food in inventory`. Only disabled mod tools trigger the old key fallback. After two failures, the automatic reflex waits five minutes. |
+| `get_food` | Automatic after no food near the lander, or operator request | Takes all from nearby personal storages and tries `eat` again. If food remains unavailable, notes `no food; need foraging` once and keeps exploring. |
+| `loot_container` | Operator request or death recovery | With `near: "x,y"` or a `class` filter, approaches storage or a death drop, presses `E`, waits, presses `F` to take all, and closes with `Q`. Drop disappearance confirms recovery; a consumable found through `hotbar_assign` confirms storage food. |
 | `gather_plant` | Hydration below 60% and a Hydrobulb or plant is within 60 m; below 40%, Hydrobulbs come first | Walks to it, looks at it, presses `E` and checks the inventory. Below 40% with no Hydrobulb in sight, it walks to the closest one remembered in `map.jsonl`. |
 | `harvest_nearest_ore` | An open task in the active quest mentions ore and ore is within 25 m | Walks to the ore, looks at it, presses `1` for the Harvester and holds the left mouse button in 3 s bursts, with a 5 s vent after every two. It lasts at most `--harvest-seconds` (0 disables it), then checks inventory and quest progress. |
 
@@ -145,8 +147,8 @@ It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is vi
 1. writes a `[death]` note with the location, likely cause, last vitals and nearest enemy;
 2. if the cause is `enemy`, marks the death cell and its eight neighbours as danger, so they are not picked as frontier cells for 20 minutes (this does not reroute paths, and recovery still walks to the death site);
 3. selects the lander respawn, at most once every 10 s;
-4. runs `exit_lander`;
-5. walks to the death location, then to each `death_site` drop within 50 m of it, presses `E` and notes the outcome.
+4. collects drops before leaving if the death occurred within 15 m of the hub; otherwise runs `exit_lander` first;
+5. walks to each `death_site` drop within 50 m, takes all with `E`, `F`, `Q`, and confirms the drop disappeared.
 
 It gives up on the items if the site cannot be reached, or after 5 failed travel or pickup attempts. There is no limit on repeated deaths: each one starts a new recovery. The pending recovery is kept in memory only, so restarting the explorer forgets it unless the player is still dead. If the explorer starts while the player is dead, with no saved grid and no `--home`, it respawns first so the death location does not become home. In manual mode, run the routine yourself.
 
@@ -162,7 +164,7 @@ Current limits: heat is handled by timing because the Harvester's heat is not re
 claude mcp add explorer -- agent-bridge explorer-mcp --state-dir "$HOME/.local/state/agent-bridge"
 ```
 
-The MCP server exposes those operations plus game mailbox read and action tools and `screenshot`. Do not drive raw game actions concurrently with autonomous travel; use `pause` first.
+The MCP server exposes those operations plus game mailbox read and action tools, `hotbar`, `hotbar_assign`, `hotbar_use`, and `screenshot`. Do not drive raw game actions concurrently with autonomous travel; use `pause` first.
 
 The optional `packaging/agent-bridge-explorer.service` unit is not enabled by default.
 

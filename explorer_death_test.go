@@ -14,10 +14,11 @@ import (
 // explorerHubWorld is a starting hub at the origin with its airlock 4 m east.
 // The pawn only gets out if both doors are opened and it then walks forward.
 type explorerHubWorld struct {
-	dead     bool
-	jammed   bool // walking forward goes nowhere
-	deathLoc explorerPoint
-	cause    string
+	dead      bool
+	jammed    bool // walking forward goes nowhere
+	deathLoc  explorerPoint
+	cause     string
+	siteReads int
 }
 
 func explorerHubGame(w *explorerHubWorld) *explorerGame {
@@ -52,6 +53,10 @@ func explorerHubGame(w *explorerHubWorld) *explorerGame {
 			}
 			return map[string]any{}, true
 		case "death_site":
+			w.siteReads++
+			if w.siteReads > 1 {
+				return map[string]any{"drops": []any{}}, true
+			}
 			drop := func(x, y float64) any {
 				return map[string]any{"class": "BP_DeathDropItem_C", "name": "drop", "loc_m": map[string]any{"x": x, "y": y, "z": 1}}
 			}
@@ -224,16 +229,16 @@ func TestDeathRecoveryFlow(t *testing.T) {
 	if err := e.run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	want := "respawn," + explorerExitSequence + ",move_to,death_site,move_to,look_at,key e/150"
+	want := "respawn," + explorerExitSequence + ",move_to,death_site,move_to,look_at,key e/150,pause 1s,key f/150,pause 700ms,death_site,key q/150"
 	if got := g.sequence("respawn", "look_at", "move_to", "key", "pause", "move", "death_site"); !strings.HasPrefix(got, want) {
 		t.Fatalf("sequence=%s", got)
 	}
 	moves := g.calls("move_to")
-	if len(moves) != 5 || moves[2]["x"] != 40.0 || moves[3]["x"] != 43.0 || moves[4]["x"] != -40.0 || g.calls("respawn")[0]["point"] != "lander" {
+	if len(moves) != 5 || moves[2]["x"] != 40.0 || moves[3]["stop_m"] != .4 || moves[4]["x"] != -40.0 || g.calls("respawn")[0]["point"] != "lander" {
 		t.Fatalf("moves=%v", moves)
 	}
 	notes := explorerNotes(t, e)
-	for _, want := range []string{"[death] loc 40.0,0.0,0.0 m; likely_cause enemy; last vitals health=0/100 hydration=12/120; nearest enemy BP_Bug_C at 3.5 m", "pressed E on BP_DeathDropItem_C at 43.0,0.0 m: inventory +2"} {
+	for _, want := range []string{"[death] loc 40.0,0.0,0.0 m; likely_cause enemy; last vitals health=0/100 hydration=12/120; nearest enemy BP_Bug_C at 3.5 m", "looted BP_DeathDropItem_C at 43.0,0.0 m: drop disappeared"} {
 		if strings.Count(notes, want) != 1 {
 			t.Fatalf("missing %q in %s", want, notes)
 		}
@@ -357,7 +362,7 @@ func TestExplorerEatBackoff(t *testing.T) {
 	clock = clock.Add(time.Second)
 	observe(5, 3) // one retry, then another backoff
 	notes := explorerNotes(t, e)
-	if strings.Count(notes, "No food on hotbar") != 1 || strings.Contains(notes, "Routine eat failed") {
+	if strings.Count(notes, "Food key 4 did not restore") != 1 || strings.Contains(notes, "Routine eat failed") {
 		t.Fatal(notes)
 	}
 }

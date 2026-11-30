@@ -16,20 +16,21 @@ import (
 )
 
 const (
-	explorerVitalLow     = 0.3
-	explorerThirsty      = 0.6
-	explorerKeyHoldMS    = 150
-	explorerEatSettle    = 2 * time.Second
-	explorerOreReachM    = 25.0 // "ore it passes"
-	explorerBurstMS      = 3000
-	explorerBurstsPerRun = 2 // the Harvester overheats after about 6-9 s
-	explorerVent         = 5 * time.Second
-	explorerParched      = 0.4 // below this, walk to a known Hydrobulb
-	explorerPlantReachM  = 60.0
-	explorerEatLimit     = 2
-	explorerEatBackoff   = 5 * time.Minute
-	explorerWalkLegs     = 12
-	explorerNoFood       = "no food on hotbar"
+	explorerVitalLow      = 0.3
+	explorerThirsty       = 0.6
+	explorerKeyHoldMS     = 150
+	explorerEatSettle     = 2 * time.Second
+	explorerOreReachM     = 25.0 // "ore it passes"
+	explorerBurstMS       = 3000
+	explorerBurstsPerRun  = 2 // the Harvester overheats after about 6-9 s
+	explorerVent          = 5 * time.Second
+	explorerParched       = 0.4 // below this, walk to a known Hydrobulb
+	explorerPlantReachM   = 60.0
+	explorerEatLimit      = 2
+	explorerEatBackoff    = 5 * time.Minute
+	explorerWalkLegs      = 12
+	explorerNoFood        = "no food in inventory"
+	explorerFoodKeyFailed = "food key did not restore vitals"
 )
 
 // Whole words only: "Build Base Core" and "explore" must not count as ore.
@@ -168,6 +169,14 @@ func (e *explorer) survival(ctx context.Context, state map[string]json.RawMessag
 		return nil
 	}
 	result := e.runRoutine(ctx, "eat", nil, "explorer")
+	if result.Reason == explorerNoFood {
+		if p, err := e.playerLocation(ctx); err == nil && e.nearLander(ctx, p) {
+			result = e.runRoutine(ctx, "get_food", nil, "explorer")
+		}
+		if result.Reason == explorerNoFood {
+			e.noteOnce("no-food", "actions-needed", "no food; need foraging")
+		}
+	}
 	if result.OK {
 		e.eatFails = 0
 		return nil
@@ -181,9 +190,74 @@ func (e *explorer) survival(ctx context.Context, state map[string]json.RawMessag
 	return errors.New(result.Reason)
 }
 
-// eat presses the hotbar food key once and re-checks the vitals.
+// eat assigns a known consumable and uses it through the mod. Older mods fall
+// back to the configured key only when the new tools are disabled.
 func (e *explorer) eat(ctx context.Context) error {
 	e.logf("explorer routine eat")
+	index, ok := explorerFoodIndex(e.config.FoodKey)
+	if ok {
+		missing, attempted := 0, 0
+		usedAny, disabled := false, false
+		candidates := e.config.FoodItems
+		if candidates == "" {
+			candidates = "Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb"
+		}
+		for _, item := range strings.Split(candidates, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			attempted++
+			assigned, err := e.tool(ctx, "hotbar_assign", map[string]any{"item": item, "index": index}, crewmateToolTimeout)
+			if err != nil {
+				if strings.Contains(strings.ToLower(err.Error()), "matching consumable not found") {
+					missing++
+					continue
+				}
+				if explorerToolDisabled(err) {
+					disabled = true
+					break
+				}
+				return err
+			}
+			if string(assigned["assigned"]) != "true" {
+				return errors.New("invalid hotbar_assign result")
+			}
+			used, err := e.tool(ctx, "hotbar_use", map[string]any{"index": index}, 5*time.Second)
+			if err != nil {
+				if explorerToolDisabled(err) {
+					disabled = true
+					break
+				}
+				return err
+			}
+			var before, after map[string]float64
+			usedAny = true
+			_ = json.Unmarshal(used["vitals_before"], &before)
+			_ = json.Unmarshal(used["vitals_after"], &after)
+			for vital, value := range after {
+				if value > before[vital] {
+					e.foodFailed = false
+					if state, _, err := e.playerState(ctx); err == nil {
+						if hydration, ok := explorerVitals(state)["Hydration"]; ok {
+							e.hydration = hydration
+						}
+					}
+					return nil
+				}
+			}
+		}
+		if !disabled && missing == attempted && attempted > 0 {
+			e.foodFailed = true
+			return nil
+		}
+		if !disabled && attempted == 0 {
+			return errors.New("no food candidates configured")
+		}
+		if !disabled && usedAny {
+			return errors.New("consumable did not restore vitals")
+		}
+	}
 	if err := e.pressKey(ctx, e.config.FoodKey); err != nil {
 		if ctx.Err() != nil {
 			return err
@@ -210,8 +284,23 @@ func (e *explorer) eat(ctx context.Context) error {
 	}
 	e.actions["food did not restore vitals"]++
 	e.foodFailed = true
-	e.noteOnce("no-food", "actions-needed", fmt.Sprintf("No food on hotbar: key %s did not restore %s above %.0f%%. Put food on that slot", e.config.FoodKey, strings.Join(low, ", "), explorerVitalLow*100))
-	return nil
+	e.noteOnce("no-food-key", "actions-needed", fmt.Sprintf("Food key %s did not restore %s above %.0f%%", e.config.FoodKey, strings.Join(low, ", "), explorerVitalLow*100))
+	return errors.New(explorerFoodKeyFailed)
+}
+
+func explorerToolDisabled(err error) bool {
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "tool disabled") || strings.Contains(s, "unknown tool") || strings.Contains(s, "not enabled")
+}
+
+func explorerFoodIndex(key string) (int, bool) {
+	if len(key) != 1 || key[0] < '0' || key[0] > '9' {
+		return 0, false
+	}
+	if key == "0" {
+		return 9, true
+	}
+	return int(key[0] - '1'), true
 }
 
 // opportunistic runs the routines that make sense at this stop, with the player

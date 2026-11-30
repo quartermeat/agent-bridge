@@ -29,7 +29,7 @@ type explorerRoutineLog struct {
 var explorerRoutines = []Routine{
 	{"exit_lander", "Leave the starting lander through both airlock doors.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.exitLander(ctx) }},
 	{"look_around", "Turn eight times and collect nearby actors.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.lookAround(ctx) }},
-	{"eat", "Eat from the configured hotbar key.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult {
+	{"eat", "Assign and use a consumable from inventory.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult {
 		if err := e.eat(ctx); err != nil {
 			return routineError(err)
 		}
@@ -37,6 +37,14 @@ var explorerRoutines = []Routine{
 			return RoutineResult{Reason: explorerNoFood}
 		}
 		return RoutineResult{OK: true, Reason: "vitals restored"}
+	}},
+	{"get_food", "Loot lander storage and eat.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.getFood(ctx) }},
+	{"loot_container", "Approach and take all from a nearby storage or death drop.", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult {
+		target, err := e.findContainer(ctx, a)
+		if err != nil {
+			return routineError(err)
+		}
+		return e.lootContainer(ctx, target)
 	}},
 	{"gather_plant", "Gather the nearest plant.", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult {
 		p, err := e.playerLocation(ctx)
@@ -146,7 +154,7 @@ func (e *explorer) runRoutine(ctx context.Context, name string, args map[string]
 		e.logf("explorer routine log write failed")
 	}
 	// A death and missing food have their own notes.
-	if !result.OK && ctx.Err() == nil && result.Reason != errExplorerDead.Error() && result.Reason != explorerNoFood {
+	if !result.OK && ctx.Err() == nil && result.Reason != errExplorerDead.Error() && result.Reason != explorerNoFood && result.Reason != explorerFoodKeyFailed {
 		e.noteOnce("routine-"+name+"-"+result.Reason, "actions-needed", fmt.Sprintf("Routine %s failed: %s", name, result.Reason))
 	}
 	return result

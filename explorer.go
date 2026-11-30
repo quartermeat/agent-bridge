@@ -66,11 +66,11 @@ type explorerGrid struct {
 }
 
 type explorerConfig struct {
-	Mailbox, StateDir, Notes, FoodKey, Mode string
-	CellM, RadiusM                          float64
-	Minutes                                 float64
-	HarvestSeconds                          int
-	Home                                    *explorerPoint
+	Mailbox, StateDir, Notes, FoodKey, FoodItems, Mode string
+	CellM, RadiusM                                     float64
+	Minutes                                            float64
+	HarvestSeconds                                     int
+	Home                                               *explorerPoint
 }
 
 // explorerActor is one nearby result, with its location converted to metres.
@@ -151,6 +151,7 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.Float64Var(&cfg.Minutes, "minutes", 0, "Run duration in minutes (0 means until stopped)")
 	f.StringVar(&cfg.Mode, "mode", "autonomous", "Explorer mode: autonomous or manual")
 	f.StringVar(&cfg.FoodKey, "food-key", "4", "Hotbar key for food")
+	f.StringVar(&cfg.FoodItems, "food-items", "Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb", "Comma-separated consumable name matches")
 	f.IntVar(&cfg.HarvestSeconds, "harvest-seconds", 30, "Longest ore harvest in seconds (0 disables)")
 	home := f.String("home", "", "Grid origin x,y in metres (default: starting position)")
 	if err := f.Parse(args); err != nil {
@@ -560,7 +561,7 @@ func explorerDetour(from, target explorerPoint, cellM, sign float64) explorerPoi
 
 func (e *explorer) tool(ctx context.Context, name string, args any, timeout time.Duration) (map[string]json.RawMessage, error) {
 	// respawn is not a movement action, but the lock covers it too.
-	guarded := inputAction(name) || name == "respawn"
+	guarded := inputAction(name) || name == "respawn" || name == "hotbar_assign" || name == "hotbar_use"
 	if guarded && inputLocked() {
 		return nil, errInputLocked
 	}

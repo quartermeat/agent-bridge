@@ -14,7 +14,7 @@ import (
 
 func TestRoutineRegistryAndLogging(t *testing.T) {
 	e := explorerHarness(t, &explorerGame{})
-	for _, name := range []string{"exit_lander", "look_around", "eat", "gather_plant", "harvest_nearest_ore", "explore_frontier", "status_report", "recover_from_death"} {
+	for _, name := range []string{"exit_lander", "look_around", "eat", "get_food", "loot_container", "gather_plant", "harvest_nearest_ore", "explore_frontier", "status_report", "recover_from_death"} {
 		if _, ok := explorerRoutine(name); !ok {
 			t.Fatalf("missing %s", name)
 		}
@@ -315,7 +315,7 @@ func TestExplorerMCPAndCrewmateAngelTools(t *testing.T) {
 		}
 	}
 	plain, angel := crewmateMCPTools(false), crewmateMCPTools(true)
-	if !mailboxAllowedTool(plain, "explorer_status") || !mailboxAllowedTool(plain, "map_query") || mailboxAllowedTool(plain, "explorer_pause") || !mailboxAllowedTool(angel, "explorer_pause") || !mailboxAllowedTool(angel, "explorer_run_routine") {
+	if !mailboxAllowedTool(plain, "explorer_status") || !mailboxAllowedTool(plain, "map_query") || !mailboxAllowedTool(plain, "hotbar") || mailboxAllowedTool(plain, "hotbar_assign") || mailboxAllowedTool(plain, "hotbar_use") || mailboxAllowedTool(plain, "explorer_pause") || !mailboxAllowedTool(angel, "explorer_pause") || !mailboxAllowedTool(angel, "explorer_run_routine") || !mailboxAllowedTool(angel, "hotbar_assign") || !mailboxAllowedTool(angel, "hotbar_use") {
 		t.Fatal("angel tool boundary")
 	}
 	missing := explorerMCPCall(context.Background(), t.TempDir(), "explorer_status", json.RawMessage(`{}`), "crewmate")
