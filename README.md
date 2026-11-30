@@ -85,7 +85,26 @@ Voice transcript:
 
 The optional user daemon is `packaging/agent-bridge-voice.service`. Install it under `~/.config/systemd/user/`, then run `systemctl --user daemon-reload` and `systemctl --user enable --now agent-bridge-voice.service` to start listening and keep it available after login. Run `systemctl --user disable --now agent-bridge-voice.service` to stop listening and disable startup. Its packaged source is the Starship analog microphone and its wake phrase is **hey agent**; edit the unit's `ExecStart` for another source or phrase. Check `systemctl --user status agent-bridge-voice.service` and `journalctl --user -u agent-bridge-voice.service` when diagnosing it.
 
+## Always-on StarRupture
+
+`agent-bridge game-supervisor` checks the StarRupture process and Crewmate mod heartbeat. If the game is absent, it writes `autostart.flag` to the mod mailbox and launches `steam steam://rungameid/1631270`, then waits up to five minutes for a heartbeat. Repeated failures back off to 30 minutes. It never sends OS keyboard or mouse input or raises a window. The mod handles Continue and character selection in-game. `agent-bridge game-supervisor status` prints `<state>/game-supervisor/status.json`.
+
+Install the three user units after installing `agent-bridge` at `~/.local/bin/agent-bridge`:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp packaging/agent-bridge-{game-supervisor,explorer,crewmate}.service ~/.config/systemd/user/
+systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+systemctl --user daemon-reload
+systemctl --user enable --now agent-bridge-game-supervisor.service agent-bridge-explorer.service agent-bridge-crewmate.service
+```
+
+The units restart continuously, including after a clean exit. Pause game launches with `mkdir -p ~/.local/state/agent-bridge/game-supervisor && touch ~/.local/state/agent-bridge/game-supervisor/paused`; resume with `rm ~/.local/state/agent-bridge/game-supervisor/paused`. The existing mailbox `captain.stop` also prevents launching. A stale heartbeat while the game runs adds an `[actions-needed]` note; the supervisor does not terminate the game unless started with `--kill-hung`.
+
+The game uses whatever GPU it wants. To pin it to a card under Proton, set `DXVK_FILTER_DEVICE_NAME="<name>"` in the game's Steam launch options. The supervisor does not edit Steam settings. Crewmate `--angel` and explorer actions use the mod mailbox; angel no longer implies OS input. Keep the optional input guard disabled if you do not want it to use OS input.
+
 ## Crewmate channel (StarRupture)
+
 
 `agent-bridge crewmate` connects the StarRupture UE4SS Crewmate mod's file mailbox to a separate Claude Code session. The default mailbox is `~/.steam/debian-installation/steamapps/common/StarRupture/StarRupture/Binaries/Win64/ue4ss/Mods/Crewmate/mailbox/`; `--mailbox DIR` overrides it. The bridge waits if the game or mailbox is absent. It begins at the end of `say.jsonl`, so old utterances are not replayed. Each new `crew <text>` console line receives a `thinking…` status and then a reply or fixed error in `reply.jsonl`. Use `--notes PATH` to share a different Captain notes file.
 

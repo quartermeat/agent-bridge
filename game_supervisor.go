@@ -1,0 +1,306 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	supervisorPoll           = 10 * time.Second
+	supervisorHeartbeatStale = 3 * time.Minute
+	supervisorLaunchTimeout  = 5 * time.Minute
+)
+
+type supervisorStatus struct {
+	Running       bool   `json:"running"`
+	PID           int    `json:"pid"`
+	HeartbeatAgeS int64  `json:"heartbeat_age_s"`
+	LastLaunch    string `json:"last_launch"`
+	LaunchesToday int    `json:"launches_today"`
+}
+
+type supervisor struct {
+	mailbox, stateDir, notes, procDir string
+	killHung                          bool
+	now                               func() time.Time
+	launch                            func() error
+	logf                              func(string, ...any)
+	status                            supervisorStatus
+	lastHeartbeat                     time.Time
+	lastSignature                     string
+	launchDeadline, nextLaunch        time.Time
+	failures                          int
+	notedHung                         bool
+	killedHung                        bool
+}
+
+func gameSupervisorCommand(args []string) error {
+	statusOnly := len(args) > 0 && args[0] == "status"
+	if statusOnly {
+		args = args[1:]
+	}
+	f := flag.NewFlagSet("game-supervisor", flag.ContinueOnError)
+	mailbox := f.String("mailbox", "", "Game mailbox directory")
+	stateDir := f.String("state-dir", "", "Bridge state directory")
+	notes := f.String("notes", "", "Shared Captain notes file")
+	killHung := f.Bool("kill-hung", false, "Terminate a hung game process before relaunching")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return errors.New("usage: agent-bridge game-supervisor [status] [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--kill-hung]")
+	}
+	var err error
+	if *mailbox == "" {
+		*mailbox, err = defaultCrewmateMailbox()
+		if err != nil {
+			return err
+		}
+	}
+	if *stateDir == "" {
+		*stateDir, err = root()
+		if err != nil {
+			return err
+		}
+	}
+	if *notes == "" {
+		*notes = defaultCaptainNotes(*stateDir)
+	}
+	path := filepath.Join(*stateDir, "game-supervisor", "status.json")
+	if statusOnly {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !json.Valid(b) {
+			return errors.New("invalid supervisor status")
+		}
+		_, err = os.Stdout.Write(b)
+		return err
+	}
+	s := &supervisor{mailbox: *mailbox, stateDir: *stateDir, notes: *notes, procDir: "/proc", killHung: *killHung, now: time.Now, logf: log.Printf}
+	s.launch = func() error {
+		cmd := exec.Command("steam", "steam://rungameid/1631270")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
+	}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(b, &s.status)
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	for {
+		if err := s.tick(); err != nil {
+			s.logf("game supervisor: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(supervisorPoll):
+		}
+	}
+}
+
+func (s *supervisor) tick() error {
+	now := s.now()
+	pid, err := supervisorGamePID(s.procDir)
+	if err != nil {
+		return err
+	}
+	age, signature, mainMenu, heartbeatErr := supervisorHeartbeat(s.mailbox, now)
+	if heartbeatErr != nil && !errors.Is(heartbeatErr, os.ErrNotExist) {
+		s.logf("game supervisor heartbeat: %v", heartbeatErr)
+	}
+	if age < 0 {
+		if hello, err := os.Stat(filepath.Join(s.mailbox, "hello.json")); err == nil {
+			age = now.Sub(hello.ModTime())
+		}
+	}
+	if signature != "" && signature != s.lastSignature {
+		s.lastHeartbeat = now
+		s.lastSignature = signature
+		s.notedHung = false
+		s.killedHung = false
+	}
+	if !s.lastHeartbeat.IsZero() && (age < 0 || now.Sub(s.lastHeartbeat) > age) {
+		age = now.Sub(s.lastHeartbeat)
+	}
+	if pid != 0 && !s.launchDeadline.IsZero() && signature != "" && age <= supervisorPoll*2 && s.lastHeartbeat.After(s.statusLaunchTime()) {
+		s.launchDeadline = time.Time{}
+		s.failures = 0
+		s.logf("game supervisor: heartbeat established")
+	}
+	if !s.launchDeadline.IsZero() && !now.Before(s.launchDeadline) {
+		s.failures++
+		s.nextLaunch = now.Add(supervisorBackoff(s.failures))
+		s.launchDeadline = time.Time{}
+		s.logf("game supervisor: heartbeat did not arrive; retry after %s", s.nextLaunch.Format(time.RFC3339))
+	}
+	paused := supervisorExists(filepath.Join(s.stateDir, "game-supervisor", "paused")) || supervisorExists(filepath.Join(s.mailbox, "captain.stop"))
+	if pid != 0 && age > supervisorHeartbeatStale && supervisorExists(filepath.Join(s.mailbox, "hello.json")) && !mainMenu {
+		if !s.notedHung {
+			s.logf("game supervisor: game heartbeat stale for %s (pid %d)", age.Round(time.Second), pid)
+			if err := explorerAppend(s.notes, fmt.Appendf(nil, "- %s [actions-needed] StarRupture heartbeat stale for %s (pid %d); check the game", now.Format(time.RFC3339), age.Round(time.Second), pid)); err != nil {
+				s.logf("game supervisor note: %v", err)
+			} else {
+				s.notedHung = true
+			}
+		}
+		if s.killHung && !s.killedHung && !paused {
+			if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+				s.logf("game supervisor kill: %v", err)
+			} else {
+				s.killedHung = true
+				s.logf("game supervisor: terminated hung game pid %d", pid)
+			}
+		}
+	}
+	if pid == 0 && !paused && s.launchDeadline.IsZero() && !now.Before(s.nextLaunch) {
+		if err := os.MkdirAll(s.mailbox, 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(s.mailbox, "autostart.flag"), []byte(now.Format(time.RFC3339)+"\n"), 0600); err != nil {
+			return err
+		}
+		if err := s.launch(); err != nil {
+			s.failures++
+			s.nextLaunch = now.Add(supervisorBackoff(s.failures))
+			s.logf("game supervisor launch failed: %v; retry after %s", err, s.nextLaunch.Format(time.RFC3339))
+		} else {
+			if day, _ := time.Parse(time.RFC3339, s.status.LastLaunch); day.Format("2006-01-02") != now.Format("2006-01-02") {
+				s.status.LaunchesToday = 0
+			}
+			s.status.LastLaunch = now.Format(time.RFC3339)
+			s.status.LaunchesToday++
+			s.launchDeadline = now.Add(supervisorLaunchTimeout)
+			s.logf("game supervisor: launched StarRupture via Steam")
+		}
+	}
+	s.status.Running = pid != 0
+	s.status.PID = pid
+	s.status.HeartbeatAgeS = -1
+	if age >= 0 {
+		s.status.HeartbeatAgeS = int64(age.Seconds())
+	}
+	return s.writeStatus()
+}
+
+func (s *supervisor) statusLaunchTime() time.Time {
+	t, _ := time.Parse(time.RFC3339, s.status.LastLaunch)
+	return t
+}
+
+func supervisorBackoff(failures int) time.Duration {
+	d := 30 * time.Second
+	for i := 1; i < failures && d < 30*time.Minute; i++ {
+		d *= 2
+	}
+	if d > 30*time.Minute {
+		d = 30 * time.Minute
+	}
+	return d
+}
+
+func supervisorExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+func supervisorGamePID(procDir string) (int, error) {
+	entries, err := os.ReadDir(procDir)
+	if err != nil {
+		return 0, err
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(procDir, entry.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		for _, arg := range strings.Split(string(b), "\x00") {
+			if strings.Contains(strings.ToLower(filepath.Base(arg)), "starrupturegamesteam-win64-shipping.exe") {
+				return pid, nil
+			}
+		}
+	}
+	return 0, nil
+}
+
+// A changed mtime or state sequence/timestamp counts as a new mod heartbeat.
+func supervisorHeartbeat(mailbox string, now time.Time) (time.Duration, string, bool, error) {
+	path := filepath.Join(mailbox, "state.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		return -1, "", false, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return -1, "", false, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return -1, "", false, err
+	}
+	var state struct {
+		Seq        json.RawMessage `json:"seq"`
+		T          json.RawMessage `json:"t"`
+		MainMenu   bool            `json:"main_menu"`
+		InMainMenu bool            `json:"in_main_menu"`
+		Screen     string          `json:"screen"`
+	}
+	if err := json.Unmarshal(b, &state); err != nil {
+		return -1, "", false, err
+	}
+	signature := fmt.Sprintf("%d:%d:%s:%s", info.ModTime().UnixNano(), info.Size(), state.Seq, state.T)
+	age := now.Sub(info.ModTime())
+	if age < 0 {
+		age = 0
+	}
+	return age, signature, state.MainMenu || state.InMainMenu || strings.EqualFold(state.Screen, "main_menu"), nil
+}
+
+func (s *supervisor) writeStatus() error {
+	dir := filepath.Join(s.stateDir, "game-supervisor")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(s.status, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	tmp, err := os.CreateTemp(dir, ".status-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, "status.json"))
+}
