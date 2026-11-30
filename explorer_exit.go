@@ -20,6 +20,9 @@ const (
 	explorerOutwardM    = 6.0
 	explorerWalkOutS    = 5.0
 	explorerDoorWait    = 3 * time.Second
+	explorerChamberWait = time.Second
+	explorerChamberM    = 4.0
+	explorerOuterTries  = 3
 	explorerExitLimit   = 3
 )
 
@@ -110,7 +113,14 @@ func (e *explorer) exitLanderStages(ctx context.Context) RoutineResult {
 	}
 	outward := explorerPoint{X: door.Loc.X + dx/length*explorerOutwardM, Y: door.Loc.Y + dy/length*explorerOutwardM, Z: door.Loc.Z}
 	look := func(p explorerPoint) error {
-		_, err := e.tool(ctx, "look_at", map[string]any{"x": p.X, "y": p.Y, "z": p.Z}, crewmateToolTimeout)
+		player, err := e.playerLocation(ctx)
+		if err != nil {
+			return err
+		}
+		// Player location is the capsule centre; aim just above it to keep the
+		// interaction trace at eye level instead of pitching down at door feet.
+		p.Z = player.Z + 0.1
+		_, err = e.tool(ctx, "look_at", map[string]any{"x": p.X, "y": p.Y, "z": p.Z}, crewmateToolTimeout)
 		return err
 	}
 	openDoor := func() error {
@@ -141,42 +151,51 @@ func (e *explorer) exitLanderStages(ctx context.Context) RoutineResult {
 	if _, err := e.moveTimed(ctx, outward, 0.5, 5); err != nil {
 		return routineError(err)
 	}
-	if err := look(outward); err != nil {
-		return routineError(err)
-	}
-	if err := openDoor(); err != nil {
+	if err := e.pause(ctx, explorerChamberWait); err != nil {
 		return routineError(err)
 	}
 
-	// Stage 3: walk out.
-	if err := look(outward); err != nil {
-		return routineError(err)
-	}
-	e.moving = true
-	if _, err := e.tool(ctx, "move", map[string]any{"direction": "forward", "seconds": explorerWalkOutS}, time.Duration(explorerWalkOutS+5)*time.Second); err != nil {
-		if ctx.Err() == nil {
-			e.halt()
+	// Stages 2-3: operate the outer door and walk out. If still in the
+	// chamber, repeat here without returning to the inner door.
+	for attempt := 1; attempt <= explorerOuterTries; attempt++ {
+		if err := look(outward); err != nil {
+			return routineError(err)
 		}
-		return routineError(err)
-	}
-	e.moving = false
+		if err := openDoor(); err != nil {
+			return routineError(err)
+		}
+		if err := look(outward); err != nil {
+			return routineError(err)
+		}
+		e.moving = true
+		if _, err := e.tool(ctx, "move", map[string]any{"direction": "forward", "seconds": explorerWalkOutS}, time.Duration(explorerWalkOutS+5)*time.Second); err != nil {
+			if ctx.Err() == nil {
+				e.halt()
+			}
+			return routineError(err)
+		}
+		e.moving = false
 
-	after, err := e.playerLocation(ctx)
-	if errors.Is(err, errExplorerDead) {
-		return routineError(err)
-	}
-	evidence := map[string]any{"door": door.Name}
-	if err == nil {
-		distance := explorerDistance(after, hub)
-		evidence["position"], evidence["hub_distance_m"] = after, distance
-		if distance > explorerOutsideM {
-			return RoutineResult{OK: true, Reason: "left lander", Evidence: evidence}
+		after, err := e.playerLocation(ctx)
+		if errors.Is(err, errExplorerDead) {
+			return routineError(err)
+		}
+		evidence := map[string]any{"door": door.Name, "outer_attempts": attempt}
+		if err == nil {
+			distance := explorerDistance(after, hub)
+			evidence["position"], evidence["hub_distance_m"] = after, distance
+			if distance > explorerOutsideM {
+				return RoutineResult{OK: true, Reason: "left lander", Evidence: evidence}
+			}
+		}
+		if now := e.questSnapshot(ctx); questsBefore != nil && now != nil && !bytes.Equal(questsBefore, now) {
+			return RoutineResult{OK: true, Reason: "quest changed", Evidence: evidence}
+		}
+		if err != nil || explorerDistance(after, door.Loc) > explorerChamberM || attempt == explorerOuterTries {
+			return RoutineResult{Reason: "exit not confirmed", Evidence: evidence}
 		}
 	}
-	if now := e.questSnapshot(ctx); questsBefore != nil && now != nil && !bytes.Equal(questsBefore, now) {
-		return RoutineResult{OK: true, Reason: "quest changed", Evidence: evidence}
-	}
-	return RoutineResult{Reason: "exit not confirmed", Evidence: evidence}
+	return RoutineResult{Reason: "exit not confirmed"}
 }
 
 // questSnapshot is the raw quest list, or nil when it cannot be read.

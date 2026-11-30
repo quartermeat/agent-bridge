@@ -67,7 +67,7 @@ func explorerHubGame(w *explorerHubWorld) *explorerGame {
 	return g
 }
 
-const explorerExitSequence = "look_at,move_to,key e/150,pause 3s,move_to,look_at,key e/150,pause 3s,look_at,move"
+const explorerExitSequence = "look_at,move_to,key e/150,pause 3s,move_to,pause 1s,look_at,key e/150,pause 3s,look_at,move"
 
 func TestExitLanderTwoStages(t *testing.T) {
 	g := explorerHubGame(&explorerHubWorld{})
@@ -122,8 +122,8 @@ func TestExitLanderStuckPausesAfterThree(t *testing.T) {
 	if err := e.run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Three exit attempts, no frontier travel from inside, then a pause.
-	if len(g.calls("move")) != 3 || len(g.calls("move_to")) != 6 || e.control.autonomous() || e.landerExited {
+	// Three exit attempts with three in-place outer-door retries each, then a pause.
+	if len(g.calls("move")) != 9 || len(g.calls("move_to")) != 6 || e.control.autonomous() || e.landerExited {
 		t.Fatalf("exits=%d moves=%d", len(g.calls("move")), len(g.calls("move_to")))
 	}
 	if notes := explorerNotes(t, e); strings.Count(notes, "exit_lander failed 3 times (exit not confirmed)") != 1 {
