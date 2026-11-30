@@ -1,10 +1,16 @@
 # Agent bridge handoff
 
+## Late 2026-11-30: worker selection and screenshot request
+
+The owner asked to favor Claude or Carl workers when they use fewer tokens. Carl's v0.44.0 live EPM document review succeeded but took 242.7 s and 33,168 input/2,324 output tokens. A subsequent one-line `VERSION` coder task made no edit after 32,066 input/9,836 output tokens and attempted `spawn_agent`; it was stopped. Use the local model selectively, with observed per-task cost and reliability. See `docs/tasks/carl-smoke3-review-2026-11-30.md` and `docs/tasks/carl-v0441-worker-selection-2026-11-30.md`. The bridge stop command failed while the job service was live; AB-028 records the workaround.
+
+A full-monitor screenshot was captured privately and a separate clean StarRupture window screenshot and X blurb were prepared. X was not connected, so nothing was posted. See `docs/tasks/carl-x-post-2026-11-30.md`.
+
 ## v0.44.0 Carl report repair and dedicated GPU plan (2026-11-30)
 
-Carl task v1 EPM jobs with `avoid: [commands]` no longer advertise `run_command` to Ollama; a runtime denial remains. A malformed report gets one tool-free formatting retry, counted by `carl perf` as `report_repairs`. A missing or outside detail file still fails without a retry. Go tests, vet, and formatting passed in the fallback worker; installation and a fresh live EPM smoke are next. See `docs/tasks/carl-report-fallback-report-2026-11-30.md` and `docs/tasks/carl-smoke2-review-2026-11-30.md`.
+Carl task v1 EPM jobs with `avoid: [commands]` no longer advertise `run_command` to Ollama; a runtime denial remains. A malformed report gets one tool-free formatting retry, counted by `carl perf` as `report_repairs`. A missing or outside detail file still fails without a retry. Go tests, vet, and formatting passed. Both v0.44.0 binaries were installed after private backups, with hashes/owners checked and no process restart. Live EPM smoke 3 completed with a valid report, zero command calls, one repair event and no skipped log lines; the short review took about four minutes, so efficiency remains open. See `docs/tasks/carl-report-fallback-report-2026-11-30.md`, `docs/tasks/carl-v044-install-report-2026-11-30.md`, and `docs/tasks/carl-smoke3-review-2026-11-30.md`.
 
-The owner wants to add an RTX 3060 for dedicated Carl inference beside the installed RTX 3090 Ti. The observed motherboard has a second physical x16 slot wired at PCIe 2.0 x4. Check case clearance, PSU model and native power leads, exact 3060 model/VRAM, and x1 slot occupancy before installation. See `docs/tasks/carl-dedicated-rtx3060-2026-11-30.md`. No hardware or service settings have changed.
+The owner wants to add a 12 GB RTX 3060 for a dedicated game runner, leaving the installed RTX 3090 Ti for Carl and all local agent work. The observed motherboard has a second physical x16 slot wired at PCIe 2.0 x4. Check case clearance, PSU model and native power leads, exact 3060 board model, and x1 slot occupancy before installation. See `docs/tasks/carl-dedicated-rtx3060-2026-11-30.md`. No hardware or service settings have changed.
 
 ## v0.42.0 Carl task gates (2026-11-30)
 
