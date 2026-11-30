@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.41.0 Carl interactive context (2026-11-30)
+
+Interactive Carl now loads the private handoff archive's `README.md` and `20-context/handoff-notes.md` into its first system message when the files are present. Bridge jobs and prompt-file sessions do not receive this context. Tests use fixtures and verify the context stays out of audit and performance logs. The installed v0.37.0 Carl and bridge binaries remain in place; this feature needs a new build and a fresh Carl launch. The v0.37.0 installation task and report are in `docs/tasks/`.
+
 ## v0.37.0 Carl administrator handoff (2026-11-29)
 
 Interactive Carl can now request one explicitly approved administrative command using the terminal's native `sudo -k` prompt. `--yes` cannot skip this confirmation; bridge jobs and prompt-file sessions cannot use the tool. The password and privileged output stay outside model messages and logs. Fake-sudo tests, Go suite, vet, and formatting pass. A real terminal/password smoke check and installation of the new binaries remain. See `docs/tasks/carl-admin-handoff-2026-11-29.md` and its reports. The Carl knowledge access plan is in `docs/tasks/carl-knowledge-2026-11-29.md`.

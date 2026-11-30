@@ -1,0 +1,7 @@
+task: v1
+goal: Load the two private handoff files into interactive Carl's startup context only.
+owns: [local_harness.go, local_harness_test.go, README.md, docs/OLLAMA-HARNESS.md, VERSION, docs/tasks/carl-context-report-2026-11-29.md]
+avoid: [other files, private archive content in repo, running Carl]
+checks: ["gofmt -l .", "go test ./...", "go vet ./...", "git diff --check"]
+complexity: std
+detail: /home/quartermeat/worktrees/agent-bridge-carl-context/docs/tasks/carl-context-2026-11-29.md

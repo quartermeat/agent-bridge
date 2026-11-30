@@ -1316,6 +1316,112 @@ func harnessResponse(body string) *http.Response {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}
 }
 
+func testHandoffRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "20-context"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"README.md": "private-marker-overview", filepath.Join("20-context", "handoff-notes.md"): "private-marker-notes"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestHarnessHandoffContext(t *testing.T) {
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
+	root := testHandoffRoot(t)
+	requests := 0
+	fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/show" {
+			return harnessResponse(`{"model_info":{"test.context_length":8192}}`), nil
+		}
+		requests++
+		var body struct {
+			Messages []harnessMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(body.Messages[0].Content, "private-marker-overview") || !strings.Contains(body.Messages[0].Content, "private-marker-notes") {
+			t.Fatal("interactive system context missing fixture files")
+		}
+		return harnessResponse(`{"message":{"role":"assistant","content":"OK"},"done":true}`), nil
+	})
+	var warnings bytes.Buffer
+	s := harnessSession{Model: "m", Cwd: t.TempDir(), Role: "epm", Interactive: true, HandoffRoot: root, Warnings: &warnings}
+	if _, err := s.turn(context.Background(), "first", "http://ollama.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	s.Messages = nil // /clear starts a new conversation within the same process.
+	if _, err := s.turn(context.Background(), "second", "http://ollama.test"); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 || warnings.Len() != 0 {
+		t.Fatal(requests, warnings.String())
+	}
+	for _, name := range []string{"audit.jsonl", "events.jsonl", "turns.jsonl"} {
+		b, err := os.ReadFile(filepath.Join(os.Getenv("AGENT_BRIDGE_STATE_DIR"), "carl", name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "private-marker") {
+			t.Fatalf("fixture context leaked to %s", name)
+		}
+	}
+}
+
+func TestHarnessHandoffExclusionsAndLimits(t *testing.T) {
+	root := testHandoffRoot(t)
+	for _, tc := range []struct {
+		name string
+		edit func(*harnessSession)
+	}{
+		{"job", func(s *harnessSession) { s.JobID = "job-1" }},
+		{"prompt-file", func(s *harnessSession) { s.PromptFile = true }},
+		{"non-interactive", func(s *harnessSession) { s.Interactive = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := harnessSession{Interactive: true, HandoffRoot: root}
+			tc.edit(&s)
+			if got := s.handoffContext(); got != "" || s.HandoffLoaded {
+				t.Fatal("excluded session loaded context")
+			}
+		})
+	}
+	if got, err := readHarnessHandoff(filepath.Join(t.TempDir(), "missing")); err != nil || got != "" {
+		t.Fatal(got, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte(strings.Repeat("x", harnessHandoffLimit+1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readHarnessHandoff(root); err == nil || got != "" {
+		t.Fatal("oversize file accepted")
+	}
+	if err := os.Remove(filepath.Join(root, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "20-context", "handoff-notes.md"), filepath.Join(root, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readHarnessHandoff(root); err == nil || got != "" {
+		t.Fatal("symlink accepted")
+	}
+	if err := os.Remove(filepath.Join(root, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	s := harnessSession{Interactive: true, HandoffRoot: root, Warnings: &warnings}
+	if got := s.handoffContext(); got != "" || !strings.Contains(warnings.String(), "personal context unavailable") || strings.Contains(warnings.String(), root) {
+		t.Fatal("missing file did not produce content-free status")
+	}
+}
+
 func TestHarnessLoopGuardAndContext(t *testing.T) {
 	t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
 	dir := t.TempDir()
