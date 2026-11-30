@@ -75,11 +75,21 @@ var explorerAngelTools = []crewmateTool{
 	{"explorer_list_routines", "List explorer routines.", crewmateSchema(nil)},
 }
 
-func crewmateMCPTools(angel bool) []crewmateTool {
+var inGameInputTools = []crewmateTool{
+	{"input_action", "Inject an allowed in-game action.", crewmateSchema(map[string]any{"action": map[string]any{"type": "string", "enum": []string{"Interact", "WeaponPrimaryFire", "Jump", "Sprint", "Crouch", "Dash", "Reload", "EquipBuildingTool", "EquipNextWeapon", "EquipUnarmed", "OpenInventory", "Flashlight"}}, "hold_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 3000}}, "action")},
+	{"ui_take_all", "Take all items from the open container.", crewmateSchema(nil)},
+	{"ui_close", "Close the open container.", crewmateSchema(nil)},
+}
+
+func crewmateMCPTools(angel bool, osInput ...bool) []crewmateTool {
 	tools := append(append([]crewmateTool{}, crewmateTools...), explorerReadTools...)
 	tools = append(tools, objectivesTool, explorerAngelTools[0]) // hotbar is read-only
 	if angel {
 		tools = append(tools, explorerAngelTools[1:]...)
+		tools = append(tools, inGameInputTools...)
+		if len(osInput) > 0 && osInput[0] {
+			tools = append(tools, captainRawInputTools()...)
+		}
 	}
 	return tools
 }
@@ -91,6 +101,7 @@ func crewmateMCPCommand(args []string) error {
 	stateDir := f.String("state-dir", "", "Bridge state directory")
 	angel := f.Bool("angel", false, "Enable explorer operator tools")
 	watch := f.Bool("watch", false, "Enable the watch turn's actions-needed note tool")
+	osInput := f.Bool("os-input", false, "Allow legacy OS keyboard and mouse input")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -114,7 +125,7 @@ func crewmateMCPCommand(args []string) error {
 			return err
 		}
 	}
-	return serveCrewmateExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, *stateDir, *angel, *watch)
+	return serveCrewmateExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, *stateDir, *angel, *watch, *osInput)
 }
 
 func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox string, notesPath ...string) error {
@@ -133,9 +144,16 @@ func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox 
 	})
 }
 
-func serveCrewmateExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes, stateDir string, angel bool, watch ...bool) error {
-	tools := crewmateMCPTools(angel)
-	if len(watch) > 0 && watch[0] {
+func serveCrewmateExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes, stateDir string, angel bool, flags ...bool) error {
+	watch, osInput := false, false
+	if len(flags) > 0 {
+		watch = flags[0]
+	}
+	if len(flags) > 1 {
+		osInput = flags[1]
+	}
+	tools := crewmateMCPTools(angel, osInput)
+	if watch {
 		tools = append(tools, crewmateWatchNoteTool)
 	}
 	return serveMailboxMCP(ctx, in, out, mailbox, "crewmate", tools, func(ctx context.Context, name string, args json.RawMessage) map[string]any {
@@ -151,8 +169,11 @@ func serveCrewmateExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, 
 		if name == "game_notes" {
 			return gameNotesCall(notes, args)
 		}
-		if name == "hotbar_assign" || name == "hotbar_use" {
+		if name == "hotbar_assign" || name == "hotbar_use" || name == "input_action" || name == "ui_take_all" || name == "ui_close" {
 			return inputGuardedAction(ctx, mailbox, func(ctx context.Context) map[string]any { return crewmateCallGame(ctx, mailbox, name, args) })
+		}
+		if osInput && captainRawInputName(name) {
+			return captainCall(ctx, mailbox, notes, realCaptainCommand, &captainFrame{}, name, args)
 		}
 		return crewmateCallGame(ctx, mailbox, name, args)
 	})
@@ -365,6 +386,7 @@ func crewmateAngelCommand(args []string) error {
 	notes := f.String("notes", "", "Shared notes file")
 	angel := f.Bool("angel", false, "Enable explorer operator tools")
 	watch := f.Bool("watch", false, "Watch the explorer and start turns on triggers")
+	osInput := f.Bool("os-input", false, "Allow legacy OS keyboard and mouse input")
 	watchEvery := f.Duration("watch-every", crewmateWatchEvery, "Shortest time between watch turns")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -395,9 +417,9 @@ func crewmateAngelCommand(args []string) error {
 			return err
 		}
 	}
-	return runAngelCrewmate(context.Background(), *mailbox, *state, *notes, watcher)
+	return runAngelCrewmate(context.Background(), *mailbox, *state, *notes, watcher, *osInput)
 }
-func newAngelCrewmateClaude(mailbox, state, notes string) (*voiceClaude, error) {
+func newAngelCrewmateClaude(mailbox, state, notes string, osInput ...bool) (*voiceClaude, error) {
 	c, err := newCrewmateClaude(mailbox, state, notes)
 	if err != nil {
 		return nil, err
@@ -406,7 +428,11 @@ func newAngelCrewmateClaude(mailbox, state, notes string) (*voiceClaude, error) 
 	if err != nil {
 		return nil, err
 	}
-	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"crewmate": map[string]any{"type": "stdio", "command": self, "args": []string{"crewmate-mcp", "--mailbox", mailbox, "--notes", notes, "--state-dir", state, "--angel"}}}})
+	mcpArgs := []string{"crewmate-mcp", "--mailbox", mailbox, "--notes", notes, "--state-dir", state, "--angel"}
+	if len(osInput) > 0 && osInput[0] {
+		mcpArgs = append(mcpArgs, "--os-input")
+	}
+	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"crewmate": map[string]any{"type": "stdio", "command": self, "args": mcpArgs}}})
 	for i, arg := range c.commandArgs {
 		if strings.HasPrefix(arg, "--mcp-config=") {
 			c.commandArgs[i] = "--mcp-config=" + string(config)
@@ -417,8 +443,8 @@ func newAngelCrewmateClaude(mailbox, state, notes string) (*voiceClaude, error) 
 	}
 	return c, nil
 }
-func runAngelCrewmate(ctx context.Context, mailbox, state, notes string, watcher *crewmateWatcher) error {
-	claude, err := newAngelCrewmateClaude(mailbox, state, notes)
+func runAngelCrewmate(ctx context.Context, mailbox, state, notes string, watcher *crewmateWatcher, osInput ...bool) error {
+	claude, err := newAngelCrewmateClaude(mailbox, state, notes, osInput...)
 	if err != nil {
 		return err
 	}

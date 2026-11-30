@@ -121,8 +121,10 @@ Captain sees only its MCP tools: the crewmate read tools, bounded game actions (
 ```
 agent-bridge explorer [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--cell-m 40] [--radius-m 400]
   [--minutes N] [--home x,y] [--food-key 4] [--food-items Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb] [--harvest-seconds 30]
-  [--mode autonomous|manual]
+  [--mode autonomous|manual] [--os-input]
 ```
+
+Explorer uses in-game mod tools for interact, firing, hotbar slots, and container UI. It uses no OS input by default, so it does not take keyboard or mouse focus. If a required mod tool is unavailable, the routine reports `in-game input unavailable: <tool>`. Pass `--os-input` to restore the legacy xdotool behavior. `explorer-mcp` and `crewmate-mcp --angel` also hide raw key and mouse tools unless passed `--os-input`; they expose `input_action`, `ui_take_all`, and `ui_close` instead. Screenshots remain available without activating the game window.
 
 It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is visited or blocked, or when `captain.stop` appears in the mailbox. Stopping during a move also sends the game `stop`. Remove `captain.stop` before the next run.
 

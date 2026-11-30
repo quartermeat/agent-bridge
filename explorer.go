@@ -70,6 +70,7 @@ type explorerConfig struct {
 	CellM, RadiusM                                     float64
 	Minutes                                            float64
 	HarvestSeconds                                     int
+	OSInput                                            bool
 	Home                                               *explorerPoint
 }
 
@@ -158,6 +159,7 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.StringVar(&cfg.FoodKey, "food-key", "4", "Hotbar key for food")
 	f.StringVar(&cfg.FoodItems, "food-items", "Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb", "Comma-separated consumable name matches")
 	f.IntVar(&cfg.HarvestSeconds, "harvest-seconds", 30, "Longest ore harvest in seconds (0 disables)")
+	f.BoolVar(&cfg.OSInput, "os-input", false, "Allow legacy OS keyboard and mouse input")
 	home := f.String("home", "", "Grid origin x,y in metres (default: starting position)")
 	if err := f.Parse(args); err != nil {
 		return cfg, err
@@ -567,7 +569,7 @@ func explorerDetour(from, target explorerPoint, cellM, sign float64) explorerPoi
 
 func (e *explorer) tool(ctx context.Context, name string, args any, timeout time.Duration) (map[string]json.RawMessage, error) {
 	// respawn is not a movement action, but the lock covers it too.
-	guarded := inputAction(name) || name == "respawn" || name == "hotbar_assign" || name == "hotbar_use"
+	guarded := inputAction(name) || name == "respawn" || name == "hotbar_assign" || name == "hotbar_use" || name == "input_action" || name == "ui_take_all" || name == "ui_close"
 	if guarded && inputLocked() {
 		return nil, errInputLocked
 	}

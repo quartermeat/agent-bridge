@@ -314,14 +314,59 @@ func TestExplorerMCPAndCrewmateAngelTools(t *testing.T) {
 			t.Fatalf("missing %s", name)
 		}
 	}
+	for _, name := range []string{"key", "click", "click_at", "move_mouse", "mouse_look"} {
+		if mailboxAllowedTool(msg.Result.Tools, name) {
+			t.Fatalf("OS input exposed by default: %s", name)
+		}
+	}
+	for _, name := range []string{"input_action", "ui_take_all", "ui_close"} {
+		if !mailboxAllowedTool(msg.Result.Tools, name) {
+			t.Fatalf("missing in-game tool: %s", name)
+		}
+	}
+	out.Reset()
+	if err := serveExplorerMCP(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out, t.TempDir(), t.TempDir(), true); err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal(out.Bytes(), &msg) != nil || !mailboxAllowedTool(msg.Result.Tools, "key") {
+		t.Fatal("--os-input did not expose raw input")
+	}
 	plain, angel := crewmateMCPTools(false), crewmateMCPTools(true)
 	if !mailboxAllowedTool(plain, "explorer_status") || !mailboxAllowedTool(plain, "map_query") || !mailboxAllowedTool(plain, "hotbar") || mailboxAllowedTool(plain, "hotbar_assign") || mailboxAllowedTool(plain, "hotbar_use") || mailboxAllowedTool(plain, "explorer_pause") || !mailboxAllowedTool(angel, "explorer_pause") || !mailboxAllowedTool(angel, "explorer_run_routine") || !mailboxAllowedTool(angel, "hotbar_assign") || !mailboxAllowedTool(angel, "hotbar_use") {
 		t.Fatal("angel tool boundary")
+	}
+	if mailboxAllowedTool(angel, "key") || !mailboxAllowedTool(angel, "input_action") || !mailboxAllowedTool(angel, "ui_take_all") || !mailboxAllowedTool(angel, "ui_close") || !mailboxAllowedTool(crewmateMCPTools(true, true), "key") {
+		t.Fatal("angel input boundary")
 	}
 	missing := explorerMCPCall(context.Background(), t.TempDir(), "explorer_status", json.RawMessage(`{}`), "crewmate")
 	text, ok := explorerText(missing)
 	if !ok || !strings.Contains(text, "explorer not running") {
 		t.Fatal(missing)
+	}
+}
+
+func TestExplorerScreenshotLookupDoesNotRunXdotool(t *testing.T) {
+	var names []string
+	run := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		names = append(names, name)
+		if name == "xdotool" {
+			t.Fatal("xdotool invoked")
+		}
+		if len(args) > 1 && args[1] == "-tree" {
+			return []byte(`0x200001 "StarRupture": ("StarRupture" "StarRupture")`), nil
+		}
+		return []byte("Width: 1920\nHeight: 1080\n"), nil
+	}
+	search, err := explorerReadOnlyCommandWithRunner(context.Background(), run, nil, "xdotool", "search", "--name", "^StarRupture")
+	if err != nil || string(search) != "2097153" {
+		t.Fatalf("search %q: %v", search, err)
+	}
+	geometry, err := explorerReadOnlyCommandWithRunner(context.Background(), run, nil, "xdotool", "getwindowgeometry", string(search))
+	if err != nil || string(geometry) != "Geometry: 1920x1080" {
+		t.Fatalf("geometry %q: %v", geometry, err)
+	}
+	if len(names) != 2 || names[0] != "xwininfo" || names[1] != "xwininfo" {
+		t.Fatalf("commands: %v", names)
 	}
 }
 

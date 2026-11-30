@@ -110,7 +110,7 @@ func explorerHarness(t *testing.T, g *explorerGame) *explorer {
 	mailbox, state := t.TempDir(), t.TempDir()
 	g.args = map[string][]map[string]any{}
 	t.Cleanup(explorerFakeMailbox(t, mailbox, g.respond))
-	cfg := explorerConfig{Mailbox: mailbox, StateDir: state, Notes: filepath.Join(state, "notes.md"), CellM: 40, RadiusM: 40, FoodKey: "4", HarvestSeconds: 30}
+	cfg := explorerConfig{Mailbox: mailbox, StateDir: state, Notes: filepath.Join(state, "notes.md"), CellM: 40, RadiusM: 40, FoodKey: "4", HarvestSeconds: 30, OSInput: true}
 	e := newExplorer(cfg, func(string, ...any) {})
 	e.skipControl = true
 	e.jitter = nil

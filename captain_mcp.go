@@ -38,6 +38,24 @@ var captainTools = append(append([]crewmateTool(nil), crewmateTools...), []crewm
 	{"note", "Append a Captain note.", crewmateSchema(map[string]any{"text": map[string]any{"type": "string", "minLength": 1}, "kind": map[string]any{"type": "string", "enum": []string{"crewmate-gap", "bug", "idea", "progress"}}}, "text", "kind")},
 }...)
 
+func captainRawInputName(name string) bool {
+	switch name {
+	case "key", "click", "click_at", "move_mouse", "mouse_look":
+		return true
+	}
+	return false
+}
+
+func captainRawInputTools() []crewmateTool {
+	var tools []crewmateTool
+	for _, tool := range captainTools {
+		if captainRawInputName(tool.Name) {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
+}
+
 type captainCommandRunner func(context.Context, []byte, string, ...string) ([]byte, error)
 
 func realCaptainCommand(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {

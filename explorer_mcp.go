@@ -7,6 +7,8 @@ import (
 	"flag"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -25,6 +27,7 @@ func explorerMCPCommand(args []string) error {
 	f := flag.NewFlagSet("explorer-mcp", flag.ContinueOnError)
 	state := f.String("state-dir", "", "Bridge state directory")
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
+	osInput := f.Bool("os-input", false, "Allow legacy OS keyboard and mouse input")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -44,18 +47,20 @@ func explorerMCPCommand(args []string) error {
 			return err
 		}
 	}
-	return serveExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *state)
+	return serveExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *state, *osInput)
 }
-func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, state string) error {
+func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, state string, osInput ...bool) error {
+	allowOS := len(osInput) > 0 && osInput[0]
 	tools := make([]crewmateTool, 0, len(captainTools)+len(explorerOperatorTools))
 	for _, tool := range captainTools {
-		if tool.Name != "ask_crewmate" && tool.Name != "note" {
+		if tool.Name != "ask_crewmate" && tool.Name != "note" && (allowOS || !captainRawInputName(tool.Name)) {
 			tools = append(tools, tool)
 		}
 	}
 	tools = append(tools, explorerOperatorTools...)
 	tools = append(tools, objectivesTool)
 	tools = append(tools, explorerAngelTools[:3]...)
+	tools = append(tools, inGameInputTools...)
 	frame := &captainFrame{}
 	var inputMu sync.Mutex
 	return serveMailboxMCP(ctx, in, out, mailbox, "explorer", tools, func(ctx context.Context, name string, raw json.RawMessage) map[string]any {
@@ -71,11 +76,73 @@ func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox,
 		if name == "hotbar" || name == objectivesTool.Name {
 			return crewmateCallGame(ctx, mailbox, name, raw)
 		}
-		if name == "hotbar_assign" || name == "hotbar_use" {
+		if name == "hotbar_assign" || name == "hotbar_use" || name == "input_action" || name == "ui_take_all" || name == "ui_close" {
 			return inputGuardedAction(ctx, mailbox, func(ctx context.Context) map[string]any { return crewmateCallGame(ctx, mailbox, name, raw) })
+		}
+		if name == "screenshot" && !allowOS {
+			return captainCall(ctx, mailbox, defaultCaptainNotes(state), explorerReadOnlyCommand, frame, name, raw)
 		}
 		return captainCall(ctx, mailbox, defaultCaptainNotes(state), realCaptainCommand, frame, name, raw)
 	})
+}
+
+// captainScreenshot asks its runner for window lookup and geometry. Translate
+// those read-only queries to xwininfo so explorer never starts xdotool by default.
+func explorerReadOnlyCommand(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+	return explorerReadOnlyCommandWithRunner(ctx, realCaptainCommand, input, name, args...)
+}
+
+func explorerReadOnlyCommandWithRunner(ctx context.Context, run captainCommandRunner, input []byte, name string, args ...string) ([]byte, error) {
+	if name != "xdotool" || len(args) == 0 {
+		return run(ctx, input, name, args...)
+	}
+	switch args[0] {
+	case "search":
+		b, err := run(ctx, nil, "xwininfo", "-root", "-tree")
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			if !strings.Contains(line, `"StarRupture`) {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				continue
+			}
+			id, err := strconv.ParseUint(fields[0], 0, 64)
+			if err == nil {
+				return []byte(strconv.FormatUint(id, 10)), nil
+			}
+		}
+	case "getwindowgeometry":
+		if len(args) != 2 {
+			break
+		}
+		b, err := run(ctx, nil, "xwininfo", "-id", args[1])
+		if err != nil {
+			return nil, err
+		}
+		var width, height string
+		for _, line := range strings.Split(string(b), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 2 {
+				continue
+			}
+			switch strings.TrimSuffix(fields[0], ":") {
+			case "Width":
+				width = fields[1]
+			case "Height":
+				height = fields[1]
+			}
+		}
+		if _, err := strconv.Atoi(width); err == nil {
+			if _, err := strconv.Atoi(height); err == nil {
+				return []byte("Geometry: " + width + "x" + height), nil
+			}
+		}
+	}
+	return nil, errors.New("StarRupture window not found")
 }
 func explorerMCPCall(ctx context.Context, state, name string, raw json.RawMessage, by string) map[string]any {
 	var args map[string]any

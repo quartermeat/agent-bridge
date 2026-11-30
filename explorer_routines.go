@@ -150,7 +150,53 @@ func (e *explorer) pressKey(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return e.input(ctx, "key", map[string]any{"key": key, "hold_ms": float64(explorerKeyHoldMS)})
+	if e.config.OSInput {
+		return e.input(ctx, "key", map[string]any{"key": key, "hold_ms": float64(explorerKeyHoldMS)})
+	}
+	var name string
+	var args map[string]any
+	switch key {
+	case "e":
+		name, args = "input_action", map[string]any{"action": "Interact", "hold_ms": explorerKeyHoldMS}
+	case "f":
+		name = "ui_take_all"
+	case "q":
+		name = "ui_close"
+	case "1":
+		name, args = "hotbar_use", map[string]any{"index": 0}
+	default:
+		if index, ok := explorerFoodIndex(key); ok {
+			name, args = "hotbar_use", map[string]any{"index": index}
+		} else {
+			return fmt.Errorf("in-game input unavailable: key %s", key)
+		}
+	}
+	_, err := e.tool(ctx, name, args, crewmateToolTimeout)
+	if key == "1" && explorerToolDisabled(err) {
+		name = "input_action"
+		_, err = e.tool(ctx, name, map[string]any{"action": "EquipNextWeapon", "hold_ms": explorerKeyHoldMS}, crewmateToolTimeout)
+	}
+	if explorerToolDisabled(err) {
+		return fmt.Errorf("in-game input unavailable: %s", name)
+	}
+	return err
+}
+
+func (e *explorer) fireInput(ctx context.Context, hold time.Duration) error {
+	if inputLocked() {
+		return errInputLocked
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if e.config.OSInput {
+		return e.input(ctx, "click", map[string]any{"button": float64(1), "hold_ms": float64(hold.Milliseconds())})
+	}
+	_, err := e.tool(ctx, "input_action", map[string]any{"action": "WeaponPrimaryFire", "hold_ms": hold.Milliseconds()}, hold+crewmateToolTimeout)
+	if explorerToolDisabled(err) {
+		return errors.New("in-game input unavailable: input_action")
+	}
+	return err
 }
 
 // survival is the reflex that runs eat when a vital is low.
@@ -290,6 +336,9 @@ func (e *explorer) eat(ctx context.Context) error {
 }
 
 func explorerToolDisabled(err error) bool {
+	if err == nil {
+		return false
+	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "tool disabled") || strings.Contains(s, "unknown tool") || strings.Contains(s, "not enabled")
 }
@@ -504,7 +553,7 @@ func (e *explorer) fireHarvester(ctx context.Context, done func() (bool, error))
 		if inputLocked() {
 			return false, errInputLocked
 		}
-		if err := e.input(ctx, "click", map[string]any{"button": float64(1), "hold_ms": float64(fire.Milliseconds())}); err != nil {
+		if err := e.fireInput(ctx, fire); err != nil {
 			return false, err
 		}
 		remaining -= fire
