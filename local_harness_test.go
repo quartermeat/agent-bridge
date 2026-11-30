@@ -1410,7 +1410,8 @@ func TestHarnessTaskToolSchema(t *testing.T) {
 					return
 				}
 				var body struct {
-					Tools []struct {
+					Messages []harnessMessage `json:"messages"`
+					Tools    []struct {
 						Function struct {
 							Name string `json:"name"`
 						} `json:"function"`
@@ -1423,8 +1424,29 @@ func TestHarnessTaskToolSchema(t *testing.T) {
 				for _, tool := range body.Tools {
 					found[tool.Function.Name] = true
 				}
-				if found["run_command"] == tc.forbidden || !found["read_file"] || !found["spawn_agent"] {
+				coderJob := tc.role == "coder" && tc.jobID != ""
+				if found["run_command"] == tc.forbidden || !found["read_file"] || found["spawn_agent"] == coderJob || found["request_admin_command"] == (tc.jobID != "") {
 					t.Errorf("unexpected tools: %v", found)
+				}
+				for _, name := range []string{"list_jobs", "wait_job", "read_job"} {
+					if found[name] == coderJob {
+						t.Errorf("unexpected %s schema: %v", name, found)
+					}
+				}
+				if len(body.Messages) == 0 || body.Messages[0].Role != "system" {
+					t.Errorf("missing system message: %+v", body.Messages)
+				} else if coderJob {
+					system := body.Messages[0].Content
+					for _, want := range []string{"assigned coding worker", "assigned worktree", "owned paths", "requested checks", "report: v2"} {
+						if !strings.Contains(system, want) {
+							t.Errorf("coder system missing %q: %s", want, system)
+						}
+					}
+					if strings.Contains(system, "serve as an EPM") || strings.Contains(system, "EPMs delegate all code") {
+						t.Errorf("coder received EPM instructions: %s", system)
+					}
+				} else if !strings.Contains(body.Messages[0].Content, "serve as an EPM") {
+					t.Errorf("EPM system missing: %s", body.Messages[0].Content)
 				}
 				requests++
 				if tc.forbidden && requests == 1 {
@@ -1452,6 +1474,28 @@ func TestHarnessTaskToolSchema(t *testing.T) {
 				t.Fatalf("forbidden command ran: %v", err)
 			}
 		})
+	}
+}
+
+func TestHarnessCoderRejectsDelegationCalls(t *testing.T) {
+	state, dir := t.TempDir(), t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	spool := filepath.Join(dir, "spool")
+	s := harnessSession{Cwd: dir, Role: "coder", JobID: "coder-job", Write: true, SpoolDir: spool}
+	for _, name := range []string{"spawn_agent", "list_jobs", "wait_job", "read_job"} {
+		t.Run(name, func(t *testing.T) {
+			got := harnessTestCall(&s, context.Background(), name, map[string]string{"id": "other-job"})
+			if got != "error: delegation tools unavailable to coder jobs" {
+				t.Fatal(got)
+			}
+		})
+	}
+	if _, err := os.Stat(spool); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("delegation created spool: %v", err)
+	}
+	epm := harnessSession{Cwd: dir, Role: "epm", JobID: "epm-job"}
+	if got := harnessTestCall(&epm, context.Background(), "read_job", map[string]string{"id": "missing"}); got == "error: delegation tools unavailable to coder jobs" {
+		t.Fatal("EPM job delegation was blocked")
 	}
 }
 

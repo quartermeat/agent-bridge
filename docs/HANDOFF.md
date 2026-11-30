@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v0.48.0 Carl coder identity and model-free system check (2026-11-30)
+
+Coder bridge jobs now receive a coding-worker system prompt instead of Carl's EPM prompt; delegation and job-inspection tools are absent from their model schema and denied at runtime. Bridge jobs also omit administrative handoff. A deterministic `carl system-check` command records private JSONL checks for bridge freshness, Ollama HTTP, GPU VRAM, available memory, and home disk; `--latest` reads the last record. A checked-in `schedule: v1` file requests an hourly user timer, but no timer is installed yet. Full Go tests and vet passed on the host after the worker sandbox blocked loopback tests. See `docs/CARL-SYSTEM-CHECK.md` and task reports in `docs/tasks/`.
+
+Interactive Carl on `gemma4:26b` returned CUDA OOM while StarRupture and pinned `gpt-oss:20b` shared the 3090 Ti. Use `/model gpt-oss:20b` while the game stays on this card; reassess after moving the game to the planned 3060. See `docs/tasks/carl-game-model-choice-2026-11-30.md`. Existing Carl processes retain their current model until changed in chat.
+
 ## Late 2026-11-30: worker selection and screenshot request
 
 The owner asked to favor Claude or Carl workers when they use fewer tokens. Carl's v0.44.0 live EPM document review succeeded but took 242.7 s and 33,168 input/2,324 output tokens. A subsequent one-line `VERSION` coder task made no edit after 32,066 input/9,836 output tokens and attempted `spawn_agent`; it was stopped. Use the local model selectively, with observed per-task cost and reliability. See `docs/tasks/carl-smoke3-review-2026-11-30.md` and `docs/tasks/carl-v0441-worker-selection-2026-11-30.md`. The bridge stop command failed while the job service was live; AB-028 records the workaround.

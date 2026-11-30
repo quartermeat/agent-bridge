@@ -1,0 +1,10 @@
+schedule: v1
+id: carl-system-check
+kind: script
+command:
+  - /home/quartermeat/.local/bin/carl
+  - system-check
+cwd: /home/quartermeat
+on_calendar: hourly
+timeout: 30s
+description: Deterministic hourly Carl systems check

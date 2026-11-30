@@ -1,0 +1,11 @@
+# Carl model choice while StarRupture runs continuously
+
+The owner wants StarRupture running nearly all the time on the current RTX 3090 Ti until a 12 GB RTX 3060 is installed for games. Interactive Carl is currently `gemma4:26b`; it returned Ollama HTTP 500 with `CUDA error: out of memory` while handling a request for an hourly systems check. At one snapshot, the game used about 6.2 GiB, pinned `gpt-oss:20b` about 13.2 GiB, and only about 2.2 GiB of the 24 GiB card was free. A later snapshot showed gemma4 partly offloaded to CPU with only 344 MiB GPU memory free. These are point-in-time observations, not a benchmark of model quality.
+
+Recommendation now: use `/model gpt-oss:20b` in the current Carl chat. It was already loaded fully on GPU at 32,768 context and used less VRAM than the installed 18 GB gemma4 model. A fresh `carl` launch defaults to a currently loaded model when one exists, so the pinned `gpt-oss:20b` is likely selected; check the model banner rather than assuming. Do not unload or change the pinned model service merely to fit gemma4 while the game is active. Keep Carl's model-free `system-check` separate from chat inference.
+
+After the game moves to the 3060, inspect per-GPU process placement and free VRAM, then retry gemma4 with a bounded context and compare successful task completion, turn latency, and tokens through `carl perf`. Maintain a rollback to `gpt-oss:20b`. Ollama documents model residency and memory controls in https://github.com/ollama/ollama/blob/main/docs/faq.mdx.
+
+Open: an existing Carl process does not change model when the installed binary changes. The owner can switch it with `/model gpt-oss:20b`; no process restart is needed for that command. A successful long-running game plus Carl session has not yet been measured after the switch.
+
+Later check: the owner switched interactive Carl to `gpt-oss:20b`; the bridge snapshot showed it ready. `ollama ps` showed only `gpt-oss:20b` loaded at 100% GPU with 32,768 context and a forever retention; no other loaded model needed unloading. `nvidia-smi` showed about 21,862 MiB used and 2,250 MiB free on the 3090 Ti. `ollama list` still lists other installed models; those files are on disk and do not occupy VRAM unless loaded. Do not delete their disk files as part of this memory-management request.
