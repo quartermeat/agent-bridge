@@ -54,6 +54,7 @@ func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox,
 		}
 	}
 	tools = append(tools, explorerOperatorTools...)
+	tools = append(tools, objectivesTool)
 	tools = append(tools, explorerAngelTools[:3]...)
 	frame := &captainFrame{}
 	var inputMu sync.Mutex
@@ -67,7 +68,7 @@ func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox,
 			inputMu.Lock()
 			defer inputMu.Unlock()
 		}
-		if name == "hotbar" {
+		if name == "hotbar" || name == objectivesTool.Name {
 			return crewmateCallGame(ctx, mailbox, name, raw)
 		}
 		if name == "hotbar_assign" || name == "hotbar_use" {

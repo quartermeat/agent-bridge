@@ -113,6 +113,11 @@ type explorer struct {
 	now                        func() time.Time
 	nearby                     []explorerActor
 	quests                     explorerQuests
+	objective                  *explorerObjective // HUD quest, nil if unreadable
+	questTitle                 string             // last title seen
+	oresMined                  map[string]int     // by quest title
+	questRetryAt               map[string]time.Time
+	vitalsLow                  bool
 	lastSummary, lastProgress  time.Time
 	control                    explorerControl
 	lastRoutines               []explorerRoutineLog
@@ -260,6 +265,7 @@ func (g explorerGrid) closest(p explorerPoint) string {
 
 func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 	e := &explorer{config: cfg, seenNames: map[string]bool{}, seenClasses: map[string]bool{}, tried: map[string]bool{},
+		oresMined: map[string]int{}, questRetryAt: map[string]time.Time{},
 		noted: map[string]bool{}, actions: map[string]int{}, hydration: -1, jitter: rand.Float64, pause: crewmatePause, now: time.Now, logf: logf}
 	e.call = func(ctx context.Context, name string, args json.RawMessage, timeout time.Duration) map[string]any {
 		return mailboxCallGame(ctx, cfg.Mailbox, name, args, timeout)
@@ -692,6 +698,10 @@ func (e *explorer) observe(ctx context.Context) (explorerPoint, error) {
 	}
 	if err := e.recordActors(e.nearby); err != nil {
 		e.logf("explorer map write failed")
+	}
+	if err := e.refreshObjective(ctx); err != nil && ctx.Err() == nil && !e.noted["objectives-unavailable"] {
+		e.noted["objectives-unavailable"] = true
+		e.logf("explorer objectives unavailable")
 	}
 	e.stops++
 	if e.stops == 1 || e.stops%5 == 0 {

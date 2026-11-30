@@ -82,6 +82,7 @@ var explorerRoutines = []Routine{
 		}
 		return RoutineResult{OK: true, Reason: "harvested", Evidence: map[string]any{"target": target.Name}}
 	}},
+	{"mine_target", "Mine preferred ores until the quest title changes or an ore disappears (args: filter, prefer).", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult { return e.mineTarget(ctx, a) }},
 	{"explore_frontier", "Visit one frontier cell.", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult {
 		return e.exploreFrontier(ctx, a)
 	}},

@@ -1,0 +1,214 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+func explorerTestObjectives(title string) map[string]any {
+	return map[string]any{"objectives": []any{map[string]any{"title": title, "tasks": []any{map[string]any{"text": "Obtain it"}}}}, "source": "hud", "errors": []any{}}
+}
+
+// explorerQuestGame shows whatever *title currently holds.
+func explorerQuestGame(title *string, actors ...any) *explorerGame {
+	g := &explorerGame{actors: actors}
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		if name == "objectives" {
+			return explorerTestObjectives(*title), true
+		}
+		return nil, false
+	}
+	return g
+}
+
+func TestExplorerQuestChangeNoteAndStatus(t *testing.T) {
+	title := "Collect Meteorite Heart"
+	e := explorerHarness(t, explorerQuestGame(&title))
+	ctx := explorerTestContext(t)
+	for _, next := range []string{title, title, "Build Base Core", "Build Base Core"} {
+		title = next
+		if _, err := e.observe(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes := explorerNotes(t, e)
+	if strings.Count(notes, "quest changed") != 1 || !strings.Contains(notes, "[progress] quest changed: Collect Meteorite Heart -> Build Base Core") {
+		t.Fatalf("notes=%s", notes)
+	}
+	status := e.controlRequest(ctx, "status", "", nil, "", "", "", nil, 0, 0)
+	o, _ := status["currentObjective"].(*explorerObjective)
+	if o == nil || o.Title != "Build Base Core" || len(o.Tasks) != 1 || o.Tasks[0] != "Obtain it" {
+		t.Fatalf("status=%v", status)
+	}
+}
+
+func TestExplorerMeteoritePolicy(t *testing.T) {
+	title := "Collect Meteorite Heart"
+	g := explorerQuestGame(&title,
+		explorerTestActor("BP_SmallMeteOre_C", "small", "ore", 5, 0),
+		explorerTestActor("BP_MediumMeteOre_C", "medium", "ore", 10, 0),
+		explorerTestActor("BP_TipMeteOre_C", "tip-far", "ore", 200, 0),
+		explorerTestActor("BP_TipMeteOre_C", "tip", "ore", 120, 0))
+	e := explorerHarness(t, g)
+	input := e.input
+	clicks := 0
+	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		if name == "click" {
+			if clicks++; clicks == 3 {
+				g.mu.Lock()
+				title = "Build Base Core"
+				g.mu.Unlock()
+			}
+		}
+		return input(ctx, name, args)
+	}
+	// No quests tool entry mentions ore: the policy does not need one.
+	if _, err := e.stop(explorerTestContext(t), explorerPoint{}); err != nil {
+		t.Fatal(err)
+	}
+	moves, looks := g.calls("move_to"), g.calls("look_at")
+	if len(moves) != 1 || moves[0]["x"] != 120.0 || moves[0]["stop_m"] != 3.0 || len(looks) != 1 || looks[0]["x"] != 120.0 {
+		t.Fatalf("moves=%v looks=%v", moves, looks)
+	}
+	want := "move_to,look_at,key 1/150,pause 1s,click 1/3000,click 1/3000,pause 5s,click 1/3000"
+	if got := g.sequence("move_to", "look_at", "key", "click", "pause"); got != want {
+		t.Fatalf("sequence=%s", got)
+	}
+	search := false
+	for _, a := range g.calls("nearby") {
+		search = search || a["radius_m"] == 400.0 && a["filter"] == "MeteOre"
+	}
+	notes := explorerNotes(t, e)
+	if !search || !strings.Contains(notes, "quest changed: Collect Meteorite Heart -> Build Base Core") || !strings.Contains(notes, "objective changed") || strings.Contains(notes, "[actions-needed]") {
+		t.Fatalf("search=%v notes=%s", search, notes)
+	}
+}
+
+func TestExplorerMineSucceedsWhenOreDisappears(t *testing.T) {
+	title := "Collect Meteorite Heart"
+	g := explorerQuestGame(&title, explorerTestActor("BP_TipMeteOre_C", "tip", "ore", 8, 0))
+	e := explorerHarness(t, g)
+	input := e.input
+	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		if name == "click" {
+			g.mu.Lock()
+			g.actors = nil
+			g.mu.Unlock()
+		}
+		return input(ctx, name, args)
+	}
+	r := e.runRoutine(explorerTestContext(t), "mine_target", map[string]any{"filter": "MeteOre", "prefer": []any{"TipMeteOre"}}, "operator")
+	if !r.OK || r.Reason != "ore mined" || len(g.calls("quests")) != 0 || g.sequence("click") != "click 1/3000" {
+		t.Fatalf("result=%+v clicks=%s", r, g.sequence("click"))
+	}
+}
+
+func TestExplorerMeteoritePolicyGivesUpAfterThreeOres(t *testing.T) {
+	title := "Collect Meteorite Heart"
+	var actors []any
+	for i, name := range []string{"a", "b", "c", "d"} {
+		actors = append(actors, explorerTestActor("BP_TipMeteOre_C", name, "ore", float64(10+10*i), 0))
+	}
+	g := explorerQuestGame(&title, actors...)
+	e := explorerHarness(t, g)
+	e.config.HarvestSeconds = 3
+	for range 3 {
+		if _, err := e.stop(explorerTestContext(t), explorerPoint{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notes := explorerNotes(t, e)
+	if len(g.calls("look_at")) != 3 || e.tried["d"] || strings.Count(notes, "[actions-needed] Routine mine_target failed: "+explorerMineNoResult) != 1 {
+		t.Fatalf("looks=%d notes=%s", len(g.calls("look_at")), notes)
+	}
+}
+
+func TestExplorerQuestPolicyWaits(t *testing.T) {
+	title := "Collect Meteorite Heart"
+	g := explorerQuestGame(&title)
+	e := explorerHarness(t, g)
+	now := time.Unix(1000, 0)
+	e.now = func() time.Time { return now }
+	stop := func(want int) {
+		t.Helper()
+		if _, err := e.stop(explorerTestContext(t), explorerPoint{}); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(e.lastRoutines); got != want {
+			t.Fatalf("routines=%d want %d", got, want)
+		}
+	}
+	stop(1) // no ore is loaded
+	stop(1)
+	now = now.Add(explorerQuestRetry)
+	stop(2)
+	// Low vitals come first.
+	now = now.Add(explorerQuestRetry)
+	g.hydration = []float64{20}
+	stop(3)
+	if last := e.lastRoutines[2].Name; last != "eat" {
+		t.Fatalf("ran %s with low vitals", last)
+	}
+}
+
+func TestExplorerUnknownQuestNotedOnce(t *testing.T) {
+	title := "Repair the Antenna"
+	g := explorerQuestGame(&title)
+	e := explorerHarness(t, g)
+	if err := e.run(explorerTestContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(explorerNotes(t, e), "[actions-needed] no policy for quest 'Repair the Antenna'"); got != 1 || len(g.calls("move_to")) == 0 {
+		t.Fatalf("notes=%s", explorerNotes(t, e))
+	}
+}
+
+func TestExplorerObjectivesUnavailableFallsBack(t *testing.T) {
+	g := &explorerGame{
+		actors: []any{explorerTestActor("BP_SmallMeteOre_C", "ore", "ore", 8, 0)},
+		quests: []any{explorerTestQuest("Gather", "Collect Titanium Ore", 0)},
+	}
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		if name == "objectives" {
+			return explorerFakeError("tool disabled"), true
+		}
+		return nil, false
+	}
+	e := explorerHarness(t, g)
+	if _, err := e.stop(explorerTestContext(t), explorerPoint{}); err != nil {
+		t.Fatal(err)
+	}
+	if e.objective != nil || len(e.lastRoutines) != 1 || e.lastRoutines[0].Name != "harvest_nearest_ore" || strings.Contains(explorerNotes(t, e), "no policy") {
+		t.Fatalf("routines=%+v", e.lastRoutines)
+	}
+}
+
+func TestWatchQuestStalled(t *testing.T) {
+	var q crewmateQuest
+	start := time.Unix(1000, 0)
+	at := func(minutes int, title string, paused bool) bool {
+		status := watchTestStatus(1, "autonomous", paused)
+		status["currentObjective"] = map[string]any{"title": title}
+		_, fired := q.observe(start.Add(time.Duration(minutes)*time.Minute), status)
+		return fired
+	}
+	if at(0, "a", false) || at(19, "a", false) || !at(20, "a", false) {
+		t.Fatal("stall boundary")
+	}
+	if at(21, "b", false) || at(40, "b", false) || !at(41, "b", false) {
+		t.Fatal("new title did not restart the timer")
+	}
+	if at(42, "b", true) || at(43, "b", false) || at(62, "b", false) {
+		t.Fatal("pause did not restart the timer")
+	}
+}
+
+func TestObjectivesMCPTools(t *testing.T) {
+	for _, angel := range []bool{false, true} {
+		if !mailboxAllowedTool(crewmateMCPTools(angel), "objectives") {
+			t.Fatal("crewmate lacks objectives")
+		}
+	}
+}

@@ -140,12 +140,13 @@ func (c *explorerControl) state() map[string]any {
 type explorerSnapshot struct {
 	visited, cells int
 	routines       []explorerRoutineLog
+	objective      *explorerObjective // replaced, never modified
 }
 
 // publish updates the snapshot. Only the goroutine that owns the grid and the
 // routine history may call it.
 func (e *explorer) publish() {
-	s := explorerSnapshot{visited: e.visited(), cells: len(e.grid.Cells), routines: append([]explorerRoutineLog(nil), e.lastRoutines...)}
+	s := explorerSnapshot{visited: e.visited(), cells: len(e.grid.Cells), routines: append([]explorerRoutineLog(nil), e.lastRoutines...), objective: e.objective}
 	e.snapshotMu.Lock()
 	defer e.snapshotMu.Unlock()
 	e.snapshot = s
@@ -246,7 +247,7 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 	switch op {
 	case "status":
 		s := e.published()
-		return map[string]any{"ok": true, "control": e.control.state(), "visited": s.visited, "cells": s.cells, "last_routines": s.routines}
+		return map[string]any{"ok": true, "control": e.control.state(), "visited": s.visited, "cells": s.cells, "last_routines": s.routines, "currentObjective": s.objective}
 	case "auto_resume":
 		raw, _ := args["since"].(string)
 		since, err := time.Parse(time.RFC3339Nano, raw)

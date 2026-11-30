@@ -60,6 +60,10 @@ var explorerReadTools = []crewmateTool{
 	{"explorer_status", "Read explorer control state and recent routines.", crewmateSchema(nil)},
 	{"map_query", "Query the explorer's discovered actor map.", crewmateSchema(map[string]any{"kind": map[string]any{"type": "string"}, "near": map[string]any{"type": "object", "properties": map[string]any{"x": map[string]any{"type": "number"}, "y": map[string]any{"type": "number"}}}, "radius_m": map[string]any{"type": "number", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 1000}})},
 }
+
+// objectivesTool is kept out of crewmateTools, which the Captain also uses.
+var objectivesTool = crewmateTool{"objectives", "Read the visible quest HUD: objective titles and task text, without done flags.", crewmateSchema(nil)}
+
 var explorerAngelTools = []crewmateTool{
 	{"hotbar", "Read the active hotbar slot.", crewmateSchema(nil)},
 	{"hotbar_assign", "Assign a matching consumable to a hotbar slot.", crewmateSchema(map[string]any{"item": map[string]any{"type": "string"}, "index": map[string]any{"type": "integer", "minimum": 0, "maximum": 9}}, "item", "index")},
@@ -73,7 +77,7 @@ var explorerAngelTools = []crewmateTool{
 
 func crewmateMCPTools(angel bool) []crewmateTool {
 	tools := append(append([]crewmateTool{}, crewmateTools...), explorerReadTools...)
-	tools = append(tools, explorerAngelTools[0]) // hotbar is read-only
+	tools = append(tools, objectivesTool, explorerAngelTools[0]) // hotbar is read-only
 	if angel {
 		tools = append(tools, explorerAngelTools[1:]...)
 	}

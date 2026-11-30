@@ -161,7 +161,8 @@ func (e *explorer) survival(ctx context.Context, state map[string]json.RawMessag
 	} else {
 		e.hydration = -1
 	}
-	if len(explorerLowVitals(vitals)) == 0 {
+	e.vitalsLow = len(explorerLowVitals(vitals)) > 0
+	if !e.vitalsLow {
 		e.foodFailed, e.eatFails, e.eatBackoffUntil = false, 0, time.Time{}
 		return nil
 	}
@@ -316,7 +317,14 @@ func (e *explorer) opportunistic(ctx context.Context, p explorerPoint) bool {
 			}
 		}
 	}
-	if e.config.HarvestSeconds > 0 && e.quests.needsOre && ctx.Err() == nil {
+	questHandled := false
+	if ctx.Err() == nil {
+		var ran bool
+		questHandled, ran = e.questPolicy(ctx)
+		moved = moved || ran
+	}
+	// A quest with a policy chooses its own ore.
+	if !questHandled && e.config.HarvestSeconds > 0 && e.quests.needsOre && ctx.Err() == nil {
 		if moved { // gather_plant walked away from p
 			current, err := e.playerLocation(ctx)
 			if err != nil {
@@ -477,6 +485,45 @@ func (e *explorer) gatherPlant(ctx context.Context, plant explorerActor) error {
 	return nil
 }
 
+// fireHarvester equips the Harvester with key 1 and fires in bursts, venting
+// between heat cycles, for at most HarvestSeconds. A non-nil done is asked after
+// each burst; fireHarvester stops, and reports true, when it says so.
+func (e *explorer) fireHarvester(ctx context.Context, done func() (bool, error)) (bool, error) {
+	if err := e.pressKey(ctx, "1"); err != nil {
+		return false, err
+	}
+	if err := e.pause(ctx, time.Second); err != nil {
+		return false, err
+	}
+	remaining := time.Duration(e.config.HarvestSeconds) * time.Second
+	for burst := 1; remaining > 0; burst++ {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		fire := min(remaining, explorerBurstMS*time.Millisecond)
+		if inputLocked() {
+			return false, errInputLocked
+		}
+		if err := e.input(ctx, "click", map[string]any{"button": float64(1), "hold_ms": float64(fire.Milliseconds())}); err != nil {
+			return false, err
+		}
+		remaining -= fire
+		if done != nil {
+			if ok, err := done(); ok || err != nil {
+				return ok, err
+			}
+		}
+		if burst%explorerBurstsPerRun == 0 && remaining > 0 {
+			vent := min(remaining, explorerVent)
+			if err := e.pause(ctx, vent); err != nil {
+				return false, err
+			}
+			remaining -= vent
+		}
+	}
+	return false, nil
+}
+
 // harvestNearestOre (harvest_nearest_ore) walks to the ore, aims, equips the
 // Harvester with key 1 and fires in bursts, venting between heat cycles, for at
 // most HarvestSeconds. It then checks whether inventory or quests advanced.
@@ -494,32 +541,8 @@ func (e *explorer) harvestNearestOre(ctx context.Context, ore explorerActor) err
 	}
 	questsBefore := e.quests.progress
 	itemsBefore, itemsErr := e.inventoryCount(ctx)
-	if err := e.pressKey(ctx, "1"); err != nil {
+	if _, err := e.fireHarvester(ctx, nil); err != nil {
 		return err
-	}
-	if err := e.pause(ctx, time.Second); err != nil {
-		return err
-	}
-	remaining := time.Duration(e.config.HarvestSeconds) * time.Second
-	for burst := 1; remaining > 0; burst++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		fire := min(remaining, explorerBurstMS*time.Millisecond)
-		if inputLocked() {
-			return errInputLocked
-		}
-		if err := e.input(ctx, "click", map[string]any{"button": float64(1), "hold_ms": float64(fire.Milliseconds())}); err != nil {
-			return err
-		}
-		remaining -= fire
-		if burst%explorerBurstsPerRun == 0 && remaining > 0 {
-			vent := min(remaining, explorerVent)
-			if err := e.pause(ctx, vent); err != nil {
-				return err
-			}
-			remaining -= vent
-		}
 	}
 	itemsAfter, afterErr := e.inventoryCount(ctx)
 	if err := e.refreshQuests(ctx); err != nil {
