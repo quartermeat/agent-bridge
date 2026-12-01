@@ -146,7 +146,7 @@ func (e *explorer) questPolicy(ctx context.Context) (handled, ran bool) {
 	}
 	title := e.objective.Title
 	if strings.Contains(strings.ToLower(title), "basic building materials") {
-		if e.vitalsLow || e.now().Before(e.questRetryAt[title]) || e.noted["printer-ui-recipe"] {
+		if e.vitalsLow || e.noted["printer-ui-recipe"] {
 			return true, false
 		}
 		result := e.runRoutine(ctx, "materials_quest", nil, "explorer")
@@ -454,6 +454,17 @@ func (e *explorer) placeBaseCore(ctx context.Context) RoutineResult {
 	}
 	if e.objective != nil && e.objective.Title != title {
 		return RoutineResult{OK: true, Reason: "objective changed"}
+	}
+	for elapsed := time.Duration(0); elapsed < 30*time.Second; elapsed += 2 * time.Second {
+		if err := e.pause(ctx, 2*time.Second); err != nil {
+			return routineError(err)
+		}
+		if err := e.refreshObjective(ctx); err != nil {
+			return routineError(err)
+		}
+		if e.objective != nil && e.objective.Title != title {
+			return RoutineResult{OK: true, Reason: "objective changed"}
+		}
 	}
 	return RoutineResult{Reason: "Base Core placement not confirmed"}
 }

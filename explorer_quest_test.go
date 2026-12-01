@@ -38,6 +38,11 @@ func TestMaterialsQuestMiningAndPrinter(t *testing.T) {
 			}}}}, true
 		case "printer_state":
 			return map[string]any{"printer_valid": true, "loc_m": map[string]any{"x": 30, "y": 0, "z": 0}}, true
+		case "ore_scan":
+			if titanium < 12 {
+				return []any{map[string]any{"kind": "titanium", "loc_m": map[string]any{"x": 5, "y": 0, "z": 1.5}, "source": "mass_high_res:SM_Ore_Titanium_Normal"}}, true
+			}
+			return []any{map[string]any{"kind": "wolfram", "loc_m": map[string]any{"x": 10, "y": 0, "z": 1.5}, "source": "mass_high_res:SM_Ore_Wolfram_Arch"}}, true
 		}
 		return nil, false
 	}
@@ -60,12 +65,20 @@ func TestMaterialsQuestMiningAndPrinter(t *testing.T) {
 		}
 		return input(ctx, name, args)
 	}
-	r := e.materialsQuest(explorerTestContext(t))
+	ctx := explorerTestContext(t)
+	if r := e.materialsQuest(ctx); !r.OK || titanium != 12 {
+		t.Fatalf("titanium result=%+v count=%d", r, titanium)
+	}
+	r := e.materialsQuest(ctx)
 	if !r.OK || titanium != 12 || wolfram != 12 {
 		t.Fatalf("result=%+v counts=%d/%d", r, titanium, wolfram)
 	}
+	r = e.materialsQuest(ctx)
+	if !r.OK {
+		t.Fatalf("printer result=%+v", r)
+	}
 	looks := g.calls("look_at")
-	if len(looks) < 4 || looks[1]["x"] != float64(5) || looks[1]["z"] != float64(2) || looks[3]["x"] != float64(10) || looks[3]["z"] != float64(2) {
+	if len(looks) < 2 || looks[0]["x"] != float64(5) || looks[0]["z"] != float64(0.8) || looks[1]["x"] != float64(10) || looks[1]["z"] != float64(0.8) {
 		t.Fatalf("looks=%v", looks)
 	}
 	keys := g.sequence("key")
@@ -77,6 +90,77 @@ func TestMaterialsQuestMiningAndPrinter(t *testing.T) {
 	}
 	if !strings.Contains(explorerNotes(t, e), "printer UI recipe needed") {
 		t.Fatal("missing UI note")
+	}
+}
+
+func TestMaterialsScanUnavailableSkipsMeteoriteChunks(t *testing.T) {
+	g := &explorerGame{actors: []any{explorerTestActor("BP_TitaniumMeteOreChunk_C", "chunk", "ore", 2, 0)}}
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		switch name {
+		case "objectives":
+			return map[string]any{"objectives": []any{map[string]any{"title": "Create Basic Building Materials", "tasks": []any{map[string]any{"text": "Titanium Ore [0/12]"}}}}}, true
+		case "ore_scan":
+			return map[string]any{"unavailable": true, "reason": "no loaded high-resolution ore actors"}, true
+		}
+		return nil, false
+	}
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	r := e.materialsQuest(explorerTestContext(t))
+	if !r.OK || !strings.Contains(r.Reason, "search continuing") || len(g.calls("move_to")) != 0 || strings.Contains(g.sequence("click"), "click") {
+		t.Fatalf("result=%+v actions=%s", r, g.sequence("move_to", "click"))
+	}
+}
+
+func TestMaterialsScanPersistsDepositAndRejectsNoProgress(t *testing.T) {
+	g := &explorerGame{}
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		switch name {
+		case "objectives":
+			return map[string]any{"objectives": []any{map[string]any{"title": "Create Basic Building Materials", "tasks": []any{map[string]any{"text": "Titanium Ore [0/12]"}}}}}, true
+		case "ore_scan":
+			return []any{map[string]any{"kind": "titanium", "loc_m": map[string]any{"x": 2.4, "y": 0, "z": 1.5}, "source": "mass_high_res:SM_Ore_Titanium_Normal"}}, true
+		}
+		return nil, false
+	}
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	e.config.HarvestSeconds = 40
+	ctx := explorerTestContext(t)
+	r := e.materialsQuest(ctx)
+	if r.OK || !strings.Contains(r.Reason, "no counter progress") || len(g.calls("look_at")) != 1 || g.calls("look_at")[0]["z"] != 0.8 {
+		t.Fatalf("result=%+v looks=%v", r, g.calls("look_at"))
+	}
+	if got := strings.Count(g.sequence("click"), "click "); got != 14 {
+		t.Fatalf("firing bursts=%d", got)
+	}
+	mapBytes, err := os.ReadFile(e.mapPath())
+	if err != nil || !strings.Contains(string(mapBytes), `"kind":"titanium"`) || !strings.Contains(string(mapBytes), `"x":2.4`) {
+		t.Fatalf("map=%s err=%v", mapBytes, err)
+	}
+	e.deposits = nil
+	e.knownDeposits = map[string]bool{}
+	if err := e.loadMap(); err != nil || len(e.deposits) != 1 {
+		t.Fatalf("loaded=%v err=%v", e.deposits, err)
+	}
+	if r := e.materialsQuest(ctx); !r.OK || !strings.Contains(r.Reason, "search continuing") {
+		t.Fatalf("retry=%+v", r)
+	}
+	g.mu.Lock()
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		switch name {
+		case "objectives":
+			return map[string]any{"objectives": []any{map[string]any{"title": "Create Basic Building Materials", "tasks": []any{map[string]any{"text": "Titanium Ore [0/12]"}}}}}, true
+		case "ore_scan":
+			return map[string]any{"unavailable": true, "reason": "no loaded ores"}, true
+		}
+		return nil, false
+	}
+	g.mu.Unlock()
+	e.tried = map[string]bool{}
+	e.config.HarvestSeconds = 3
+	if r := e.materialsQuest(ctx); r.OK || len(g.calls("look_at")) != 2 {
+		t.Fatalf("known deposit retry=%+v looks=%v", r, g.calls("look_at"))
 	}
 }
 
@@ -174,6 +258,54 @@ func TestPrivateDisplayPlaceBaseCore(t *testing.T) {
 	}
 	if got := g.sequence("key", "click_scaled", "move_scaled", "click"); got != "key b/700,click_scaled <nil>/500,move_scaled <nil>/<nil>,click 1/1200,key q/700" {
 		t.Fatal(got)
+	}
+}
+
+func TestPlaceBaseCoreWaitsForDialogue(t *testing.T) {
+	title := "Build Base Core"
+	g := explorerQuestGame(&title)
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	pauses := 0
+	e.pause = func(ctx context.Context, d time.Duration) error {
+		if d == 2*time.Second {
+			pauses++
+			if pauses == 6 {
+				title = "Create Basic Building Materials"
+			}
+		}
+		return ctx.Err()
+	}
+	r := e.placeBaseCore(explorerTestContext(t))
+	if !r.OK || pauses != 6 {
+		t.Fatalf("result=%+v pauses=%d", r, pauses)
+	}
+}
+
+func TestOreFrontierScansAndWidens(t *testing.T) {
+	g := &explorerGame{}
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		switch name {
+		case "objectives":
+			return map[string]any{"objectives": []any{map[string]any{"title": "Create Basic Building Materials", "tasks": []any{map[string]any{"text": "Titanium Ore [0/12]"}}}}}, true
+		case "ore_scan":
+			return map[string]any{"unavailable": true, "reason": "no loaded ores"}, true
+		}
+		return nil, false
+	}
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	e.config.OreWidenCells = 1
+	e.config.OreWidenM = 40
+	if err := e.refreshObjective(explorerTestContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	r := e.exploreFrontier(explorerTestContext(t), map[string]any{"from": explorerPoint{}})
+	if !r.OK || len(g.calls("ore_scan")) == 0 || e.grid.RadiusM != 80 || len(e.grid.Cells) != 13 {
+		t.Fatalf("result=%+v scans=%d grid=%+v", r, len(g.calls("ore_scan")), e.grid)
+	}
+	if got := g.calls("move_to"); len(got) == 0 || got[0]["timeout_s"] != float64(20) {
+		t.Fatalf("moves=%v", got)
 	}
 }
 

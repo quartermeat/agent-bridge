@@ -68,6 +68,8 @@ type explorerGrid struct {
 type explorerConfig struct {
 	Mailbox, StateDir, Notes, FoodKey, FoodItems, Mode        string
 	CellM, RadiusM                                            float64
+	OreWidenM                                                 float64
+	OreWidenCells                                             int
 	Minutes                                                   float64
 	HarvestSeconds                                            int
 	KeyHoldMS, ClickHoldMS, PlaceHoldMS, BaseCoreX, BaseCoreY int
@@ -101,6 +103,9 @@ type explorer struct {
 	grid                       explorerGrid
 	seenNames                  map[string]bool
 	seenClasses                map[string]bool
+	knownDeposits              map[string]bool
+	deposits                   []explorerDeposit
+	oreLastHitCell             int
 	tried                      map[string]bool // routine targets already attempted this run
 	noted                      map[string]bool // one-off notes already written
 	actions                    map[string]int
@@ -158,6 +163,8 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.StringVar(&cfg.Notes, "notes", "", "Shared Captain notes file")
 	f.Float64Var(&cfg.CellM, "cell-m", 40, "Grid cell size in metres")
 	f.Float64Var(&cfg.RadiusM, "radius-m", 400, "Exploration radius in metres")
+	f.Float64Var(&cfg.OreWidenM, "ore-widen-m", 200, "Metres to widen the frontier after an ore scan drought")
+	f.IntVar(&cfg.OreWidenCells, "ore-widen-cells", 8, "Unexplored cells without ore before widening the frontier")
 	f.Float64Var(&cfg.Minutes, "minutes", 0, "Run duration in minutes (0 means until stopped)")
 	f.StringVar(&cfg.Mode, "mode", "autonomous", "Explorer mode: autonomous or manual")
 	f.StringVar(&cfg.FoodKey, "food-key", "4", "Hotbar key for food")
@@ -184,8 +191,9 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	if displayErr != nil {
 		return cfg, displayErr
 	}
-	if f.NArg() != 0 || !finite(cfg.CellM) || !finite(cfg.RadiusM) || !finite(cfg.Minutes) ||
+	if f.NArg() != 0 || !finite(cfg.CellM) || !finite(cfg.RadiusM) || !finite(cfg.OreWidenM) || !finite(cfg.Minutes) ||
 		cfg.CellM <= 0 || cfg.RadiusM < cfg.CellM || cfg.RadiusM > 10000 || cfg.RadiusM/cfg.CellM > 200 ||
+		cfg.OreWidenM < cfg.CellM || cfg.OreWidenM > 1000 || cfg.OreWidenCells < 1 || cfg.OreWidenCells > 1000 ||
 		cfg.Minutes < 0 || (cfg.Mode != "autonomous" && cfg.Mode != "manual") || cfg.HarvestSeconds < 0 || cfg.HarvestSeconds > 300 ||
 		cfg.KeyHoldMS < 1 || cfg.KeyHoldMS > 3000 || cfg.ClickHoldMS < 1 || cfg.ClickHoldMS > 3000 || cfg.PlaceHoldMS < 1 || cfg.PlaceHoldMS > 3000 ||
 		cfg.BaseCoreX < 0 || cfg.BaseCoreX >= 1920 || cfg.BaseCoreY < 0 || cfg.BaseCoreY >= 1080 {
@@ -303,7 +311,7 @@ func (g explorerGrid) closest(p explorerPoint) string {
 }
 
 func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
-	e := &explorer{config: cfg, seenNames: map[string]bool{}, seenClasses: map[string]bool{}, tried: map[string]bool{},
+	e := &explorer{config: cfg, seenNames: map[string]bool{}, seenClasses: map[string]bool{}, knownDeposits: map[string]bool{}, tried: map[string]bool{},
 		oresMined: map[string]int{}, questRetryAt: map[string]time.Time{},
 		noted: map[string]bool{}, actions: map[string]int{}, hydration: -1, jitter: rand.Float64, pause: crewmatePause, now: time.Now, logf: logf}
 	e.call = func(ctx context.Context, name string, args json.RawMessage, timeout time.Duration) map[string]any {
@@ -873,7 +881,7 @@ func (e *explorer) loadGrid(current explorerPoint) error {
 	b, err := os.ReadFile(e.gridPath())
 	if err == nil {
 		var g explorerGrid
-		if json.Unmarshal(b, &g) != nil || len(g.Cells) == 0 || g.CellM != e.config.CellM || g.RadiusM != e.config.RadiusM {
+		if json.Unmarshal(b, &g) != nil || len(g.Cells) == 0 || g.CellM != e.config.CellM || g.RadiusM < e.config.RadiusM {
 			return errors.New("incompatible explorer grid; use matching cell-m and radius-m or a new state directory")
 		}
 		for _, c := range g.Cells {
@@ -924,8 +932,10 @@ func (e *explorer) loadMap() error {
 	s.Buffer(make([]byte, 64<<10), 1<<20)
 	for s.Scan() {
 		var row struct {
-			Name  string `json:"name"`
-			Class string `json:"class"`
+			Name  string          `json:"name"`
+			Class string          `json:"class"`
+			Kind  string          `json:"kind"`
+			Loc   json.RawMessage `json:"loc"`
 		}
 		if json.Unmarshal(s.Bytes(), &row) == nil {
 			if row.Name != "" {
@@ -933,6 +943,16 @@ func (e *explorer) loadMap() error {
 			}
 			if row.Class != "" {
 				e.seenClasses[row.Class] = true
+			}
+			if (row.Kind == "titanium" || row.Kind == "wolfram") && row.Class == "" {
+				if loc, ok := explorerPointFrom(row.Loc, 1); ok && finite(loc.X) && finite(loc.Y) && finite(loc.Z) {
+					d := explorerDeposit{Kind: row.Kind, Loc: loc}
+					key := depositKey(d)
+					if !e.knownDeposits[key] {
+						e.knownDeposits[key] = true
+						e.deposits = append(e.deposits, d)
+					}
+				}
 			}
 		}
 	}

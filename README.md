@@ -145,6 +145,7 @@ Captain sees only its MCP tools: the crewmate read tools, bounded game actions (
 
 ```
 agent-bridge explorer [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--cell-m 40] [--radius-m 400]
+  [--ore-widen-cells 8] [--ore-widen-m 200]
   [--minutes N] [--home x,y] [--food-key 4] [--food-items Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb] [--harvest-seconds 30]
   [--mode autonomous|manual] [--os-input]
 ```
@@ -160,10 +161,10 @@ It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is vi
 | Title contains | Routine |
 |---|---|
 | `Meteorite Heart` | `mine_target` with `filter: "MeteOre"`, `prefer: ["TipMeteOre", "MediumMeteOre"]`; on the private display, aim 1.3 m above the ore centre, hold key 1, then fire up to twelve 3 s bursts separated by 1.5 s, stopping when the objective title changes |
-| `Base Core` | `place_base_core` on the private display: open the building menu with B, select the first tile at (440,300) scaled from 1920x1080, hold LMB to place, then Q to cancel the next preview. Set `--base-core-x` and `--base-core-y` for a different tile. |
-| `Basic Building Materials` | Mine Titanium Ore until its HUD counter reaches 12, then Wolfram Ore to 12. Enter the lander airlock, open the Basic Item Printer, save `<state>/explorer/printer-ui.png`, note that the printer UI recipe is needed, and pause. Printing the 120 materials awaits that recipe. |
+| `Base Core` | `place_base_core` on the private display: open the building menu with B, select the first tile at (440,300) scaled from 1920x1080, hold LMB to place, then Q to cancel the next preview. It waits up to 30 s for the HUD title to change. Set `--base-core-x` and `--base-core-y` for a different tile. |
+| `Basic Building Materials` | Scan for loaded high-resolution Titanium and Wolfram deposits with Crewmate `ore_scan`, mine each until its HUD counter advances, then enter the lander and open the Basic Item Printer. The explorer saves `<state>/explorer/printer-ui.png`, notes that the printer UI recipe is needed, and pauses. Printing the 120 materials awaits that recipe. Meteorite chunks do not count toward the ore counters. |
 
-The policy uses at most 3 ores per title in one run of the explorer, counting unreachable ones; if the title still has not changed, it writes an `actions-needed` note and goes on exploring. After a failed run, such as when no preferred ore is nearby, it waits 2 min before trying again. A title without a policy gets one `actions-needed` note, `no policy for quest '<title>'`, and exploring continues, including `harvest_nearest_ore`. If `objectives` is disabled, fails or shows no quest, the explorer behaves as it would without it. `--harvest-seconds 0` also disables the policy's mining.
+The Meteorite Heart policy uses at most 3 ores per title in one run, counting unreachable ones; if the title still has not changed, it writes an `actions-needed` note and goes on exploring. After a failed run it waits 2 min before trying again. For Basic Building Materials, `ore_scan` runs at each stop and between frontier moves of at most 20 s; scan hits are stored by kind and location in `<state>/explorer/map.jsonl` and reused after restart. With no hits, the explorer keeps visiting unvisited cells and expands the search radius by `--ore-widen-m` after `--ore-widen-cells` visits. A deposit is abandoned after at most 40 s of firing without HUD counter progress. A title without a policy gets one `actions-needed` note, `no policy for quest '<title>'`, and exploring continues, including `harvest_nearest_ore`. If `objectives` is disabled, fails or shows no quest, the explorer behaves as it would without it. `--harvest-seconds 0` also disables the policy's mining.
 
 **Routines.** These are fixed sequences based on what worked for the Captain:
 

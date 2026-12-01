@@ -210,9 +210,18 @@ func (e *explorer) exploreFrontier(ctx context.Context, args map[string]any) Rou
 		return RoutineResult{OK: true, Reason: "complete"}
 	}
 	leg := e.nextLeg(ctx, p, frontier)
-	reached, err := e.travel(ctx, p, leg)
+	var reached, found bool
+	var err error
+	if e.neededOre() != "" {
+		reached, found, err = e.travelOreFrontier(ctx, p, leg)
+	} else {
+		reached, err = e.travel(ctx, p, leg)
+	}
 	if err != nil {
 		return RoutineResult{Reason: "move unavailable", Evidence: map[string]any{"cancelled": err == errExplorerCancelled}}
+	}
+	if found {
+		return e.materialsQuest(ctx)
 	}
 	if reached {
 		leg.cell.Visited = true
@@ -221,6 +230,9 @@ func (e *explorer) exploreFrontier(ctx context.Context, args map[string]any) Rou
 		e.actions["blocked cell"]++
 	}
 	if err := e.saveGrid(); err != nil {
+		return routineError(err)
+	}
+	if err := e.widenOreFrontier(); err != nil {
 		return routineError(err)
 	}
 	return RoutineResult{OK: reached, Reason: map[bool]string{true: "cell visited", false: "cell blocked"}[reached], Evidence: map[string]any{"cell": explorerCellKey(leg.cell.X, leg.cell.Y)}}
