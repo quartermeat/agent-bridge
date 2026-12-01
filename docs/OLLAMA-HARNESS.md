@@ -22,6 +22,12 @@ This is a deliberate risk accepted by the owner for prompt-injection experiments
 
 Each Carl turn also appends one JSON object to `~/.local/state/agent-bridge/carl/turns.jsonl` by default. The directory is mode 700 and the file mode 600. Entries contain the UTC completion time, session ID, model, cwd, outcome (`completed`, `failed`, `cancelled`, or `loop_limit`), a fixed error category when applicable, elapsed milliseconds, per-turn Ollama input/output tokens, model request count, tool call count, and tool error count. A tool that returns an `error:` result marks `tool_failure` while the turn can still complete. The log contains no prompts, replies, thinking, tool arguments/results, or raw error messages. Inspect recent turns with `tail -n 20 ~/.local/state/agent-bridge/carl/turns.jsonl`. If a diagnostics append fails, Carl warns on stderr; it does not change a successful turn's result. A process terminated before a turn returns may leave no entry.
 
+## Chat timers
+
+In interactive Carl, type `ping me in 5 seconds` or `/timer 5s`. Leave the session open. When the timer expires, Carl receives a callback prompt asking for exactly `ping`. The model's answer appears as an assistant message in the same conversation.
+
+For a different response, ask Carl to set a timer and say what you want him to reply with. His `start_timer` tool accepts `duration` and an optional `callback_prompt`. Use whole seconds, minutes or hours, from one second to 24 hours. A session can hold up to 64 pending timers. Expiry starts a text-only model turn. If another turn is running, the callback waits for it to finish. Model response time adds to the delay. Closing Carl cancels pending chat timers. The hourly PC check still runs on its systemd schedule. Private `carl/timers.jsonl` records the timer ID, duration and lifecycle events under the bridge state directory.
+
 ## Routine inspection permissions
 
 Launch `carl` normally to inspect bridge unit status, recent journal entries and job logs. Carl can also list matching bridge services and inspect a job directory. For other file reads, Carl has dedicated `read_file`, `list_files`, and `search` tools.

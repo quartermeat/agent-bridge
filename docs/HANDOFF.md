@@ -6,6 +6,10 @@ The owner’s first priority for the agent managing Carl is to make Carl the bes
 
 Evaluate changes with comparable tasks across available backends. Record whether Carl achieved the requested outcome, how long it took, which tools failed, and what recovery cost in tokens or user intervention. Label findings observed with only one model so future sessions know what still needs verification.
 
+## Carl chat timer callbacks (2026-12-01)
+
+An interactive timer now wakes Carl with a prompt. The default asks for one word, `ping`. An explicitly requested callback can produce a different reply. The chat retains the model-authored answer. See the [harness guide](OLLAMA-HARNESS.md#chat-timers) and [timer verification](tasks/carl-chat-timers-2026-12-01.md).
+
 ## Carl diagnostic confirmations (2026-12-01)
 
 The owner reported repeated permission prompts while Carl inspected a stuck bridge job. The default interactive session now runs narrowly recognized read-only diagnostic commands directly. See the [permission regression check](tasks/carl-inspection-permissions-2026-12-01.md) for examples and verification.
