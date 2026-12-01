@@ -219,6 +219,45 @@ func (e *explorer) respawn(ctx context.Context) error {
 	return errors.New("respawn not confirmed")
 }
 
+func (e *explorer) unstuck(ctx context.Context) RoutineResult {
+	if e.config.InputDisplay == "" || !e.config.OSInput {
+		return RoutineResult{Reason: "unstuck requires a private input display"}
+	}
+	if inputLocked() {
+		return RoutineResult{Reason: inputLockMessage}
+	}
+	if !e.lastUnstuck.IsZero() && e.now().Sub(e.lastUnstuck) < 10*time.Minute {
+		return RoutineResult{Reason: "unstuck cooldown active"}
+	}
+	e.lastUnstuck = e.now()
+	e.failedMoves, e.failedMoveStart = 0, time.Time{}
+	if err := e.note("actions-needed", "movement stuck; using in-game Unstuck respawn"); err != nil {
+		e.logf("explorer unstuck note: %v", err)
+	}
+	if err := e.input(ctx, "key", map[string]any{"key": "escape", "hold_ms": float64(700)}); err != nil {
+		return routineError(err)
+	}
+	if err := e.pause(ctx, time.Second); err != nil {
+		return routineError(err)
+	}
+	for _, click := range [][2]float64{{304, 912}, {853, 882}} {
+		if err := e.input(ctx, "click_scaled", map[string]any{"x": click[0], "y": click[1], "button": float64(1), "hold_ms": float64(500)}); err != nil {
+			return routineError(err)
+		}
+		if err := e.pause(ctx, time.Second); err != nil {
+			return routineError(err)
+		}
+	}
+	if state, err := e.tool(ctx, "player_state", nil, crewmateToolTimeout); err == nil && explorerIsDead(state) {
+		e.onDeath(state)
+	}
+	if err := e.respawn(ctx); err != nil {
+		return routineError(err)
+	}
+	e.landerExited = false
+	return RoutineResult{OK: true, Reason: "respawned at lander"}
+}
+
 func (e *explorer) recoverFromDeath(ctx context.Context) RoutineResult {
 	generation := e.control.currentGeneration()
 	state, err := e.tool(ctx, "player_state", nil, crewmateToolTimeout)

@@ -50,6 +50,11 @@ type supervisor struct {
 	failures                          int
 	notedHung                         bool
 	killedHung                        bool
+	windowID                          string
+	windowSeen                        time.Time
+	windowFocused                     bool
+	findWindow                        func() (string, error)
+	refocusWindow                     func(context.Context, string) error
 }
 
 func gameSupervisorCommand(args []string) error {
@@ -63,6 +68,7 @@ func gameSupervisorCommand(args []string) error {
 	notes := f.String("notes", "", "Shared Captain notes file")
 	killHung := f.Bool("kill-hung", false, "Terminate a hung game process before relaunching")
 	display := f.String("display", "", "X display for the game (for example :2)")
+	wmUnit := f.String("wm-unit", "starrupture-display2-wm", "User window-manager unit to restart on a new game window (empty disables)")
 	launchMode := f.String("launch", "steam", "Launch method: steam or direct-proton")
 	steamapps := f.String("steamapps", "", "Steam apps directory for direct Proton launch")
 	if err := f.Parse(args); err != nil {
@@ -115,6 +121,16 @@ func gameSupervisorCommand(args []string) error {
 		runner, err := captainInputDisplay(*display, false)
 		if err != nil {
 			return err
+		}
+		s.findWindow = func() (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			return captainWindow(ctx, runner)
+		}
+		if *wmUnit != "" {
+			s.refocusWindow = func(ctx context.Context, id string) error {
+				return supervisorRefocus(ctx, *wmUnit, id, runner, crewmatePause)
+			}
 		}
 		s.pawn = func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -216,6 +232,25 @@ func (s *supervisor) tick() error {
 			}
 		}
 	}
+	if pid != 0 && s.findWindow != nil && s.refocusWindow != nil {
+		id, err := s.findWindow()
+		if err == nil && id != "" {
+			if id != s.windowID {
+				s.windowID, s.windowSeen, s.windowFocused = id, now, false
+			} else if !s.windowFocused && now.Sub(s.windowSeen) >= 10*time.Second {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err = s.refocusWindow(ctx, id)
+				cancel()
+				if err != nil {
+					s.logf("game supervisor refocus: %v", err)
+				} else {
+					s.windowFocused = true
+				}
+			}
+		}
+	} else if pid == 0 {
+		s.windowID, s.windowSeen, s.windowFocused = "", time.Time{}, false
+	}
 	if pid != 0 && age > supervisorHeartbeatStale && supervisorExists(filepath.Join(s.mailbox, "hello.json")) && !mainMenu {
 		if !s.notedHung {
 			s.logf("game supervisor: game heartbeat stale for %s (pid %d)", age.Round(time.Second), pid)
@@ -271,6 +306,20 @@ func (s *supervisor) tick() error {
 		s.status.HeartbeatAgeS = int64(age.Seconds())
 	}
 	return s.writeStatus()
+}
+
+func supervisorRefocus(ctx context.Context, unit, id string, run captainCommandRunner, pause func(context.Context, time.Duration) error) error {
+	if unit == "" || strings.ContainsAny(unit, "/\x00\r\n") || id == "" {
+		return errors.New("invalid refocus target")
+	}
+	if out, err := run(ctx, nil, "systemctl", "--user", "restart", unit); err != nil {
+		return fmt.Errorf("restart %s: %w: %s", unit, err, strings.TrimSpace(string(out)))
+	}
+	if err := pause(ctx, 2*time.Second); err != nil {
+		return err
+	}
+	_, err := run(ctx, nil, "xdotool", "windowactivate", "--sync", id)
+	return err
 }
 
 func supervisorDisplayReady(display string) error {

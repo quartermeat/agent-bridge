@@ -261,6 +261,17 @@ func (e *explorer) controlRequest(ctx context.Context, op, name string, args map
 			rows = append(rows, map[string]string{"name": r.Name, "help": r.Help})
 		}
 		return map[string]any{"ok": true, "routines": rows}
+	case "refocus":
+		if inputLocked() {
+			return map[string]any{"ok": false, "reason": inputLockMessage}
+		}
+		if e.refocus == nil {
+			return map[string]any{"ok": false, "reason": "refocus unavailable without private display and window-manager unit"}
+		}
+		if err := e.refocus(ctx); err != nil {
+			return map[string]any{"ok": false, "reason": err.Error()}
+		}
+		return map[string]any{"ok": true}
 	case "pause", "resume", "set_mode":
 		if (op == "resume" || op == "set_mode" && mode == "autonomous") && inputLocked() {
 			return map[string]any{"ok": false, "reason": inputLockMessage}

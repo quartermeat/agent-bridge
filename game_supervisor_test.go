@@ -1,14 +1,68 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSupervisorRefocusRunner(t *testing.T) {
+	var calls []string
+	run := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil, nil
+	}
+	pause := func(_ context.Context, d time.Duration) error {
+		calls = append(calls, "pause "+d.String())
+		return nil
+	}
+	if err := supervisorRefocus(context.Background(), "starrupture-display2-wm", "123", run, pause); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"systemctl --user restart starrupture-display2-wm", "pause 2s", "xdotool windowactivate --sync 123"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls=%v", calls)
+	}
+}
+
+func TestSupervisorNewWindowRefocusOnce(t *testing.T) {
+	mailbox, state, proc := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(proc, "123"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "123", "cmdline"), []byte("StarRuptureGameSteam-Win64-Shipping.exe\x00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	id, calls := "10", 0
+	s := &supervisor{mailbox: mailbox, stateDir: state, procDir: proc, now: func() time.Time { return now }, logf: func(string, ...any) {}, findWindow: func() (string, error) { return id, nil }, refocusWindow: func(_ context.Context, got string) error {
+		if got != id {
+			t.Fatal(got)
+		}
+		calls++
+		return nil
+	}}
+	for _, step := range []struct {
+		delay time.Duration
+		id    string
+		want  int
+	}{{0, "10", 0}, {9 * time.Second, "10", 0}, {time.Second, "10", 1}, {time.Second, "10", 1}, {0, "11", 1}, {10 * time.Second, "11", 2}} {
+		now = now.Add(step.delay)
+		id = step.id
+		if err := s.tick(); err != nil {
+			t.Fatal(err)
+		}
+		if calls != step.want {
+			t.Fatalf("id=%s calls=%d want=%d", id, calls, step.want)
+		}
+	}
+}
 
 func TestSupervisorDirectProtonCommand(t *testing.T) {
 	bin := t.TempDir()

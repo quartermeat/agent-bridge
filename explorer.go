@@ -23,7 +23,7 @@ import (
 
 const (
 	explorerSummaryEvery  = 10 * time.Minute
-	explorerProgressEvery = 30 * time.Second
+	explorerProgressEvery = 2 * time.Minute
 	explorerRetry         = 5 * time.Second
 	explorerYield         = 30 * time.Second
 )
@@ -75,6 +75,7 @@ type explorerConfig struct {
 	KeyHoldMS, ClickHoldMS, PlaceHoldMS, BaseCoreX, BaseCoreY int
 	OSInput                                                   bool
 	InputDisplay                                              string
+	WMUnit                                                    string
 	AllowUserDisplay                                          bool
 	Home                                                      *explorerPoint
 }
@@ -128,6 +129,14 @@ type explorer struct {
 	questRetryAt               map[string]time.Time
 	vitalsLow                  bool
 	lastSummary, lastProgress  time.Time
+	lastProgressLine           string
+	failedMoves                int
+	failedMoveStart            time.Time
+	failedMoveOrigin           explorerPoint
+	lastUnstuck                time.Time
+	noEffectInput              int
+	osInputCalls               int
+	lastOSInputChecked         int
 	control                    explorerControl
 	lastRoutines               []explorerRoutineLog
 	snapshotMu                 sync.Mutex
@@ -136,6 +145,7 @@ type explorer struct {
 
 	call       func(context.Context, string, json.RawMessage, time.Duration) map[string]any
 	input      func(context.Context, string, map[string]any) error
+	refocus    func(context.Context) error
 	screenshot func(context.Context) ([]byte, error)
 	pause      func(context.Context, time.Duration) error
 	jitter     func() float64
@@ -177,6 +187,7 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.IntVar(&cfg.BaseCoreY, "base-core-y", 300, "Base Core menu tile y at 1920x1080")
 	f.BoolVar(&cfg.OSInput, "os-input", false, "Allow legacy OS keyboard and mouse input")
 	f.StringVar(&cfg.InputDisplay, "input-display", "", "Private X display for OS input and screenshots")
+	f.StringVar(&cfg.WMUnit, "wm-unit", "starrupture-display2-wm", "User window-manager unit for refocus (empty disables)")
 	f.BoolVar(&cfg.AllowUserDisplay, "allow-user-display", false, "Allow OS input on the inherited display")
 	home := f.String("home", "", "Grid origin x,y in metres (default: starting position)")
 	if err := f.Parse(args); err != nil {
@@ -324,6 +335,7 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 	}
 	e.screenshot = func(ctx context.Context) ([]byte, error) { return captainScreenshot(ctx, runner, frame) }
 	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		e.osInputCalls++
 		if cfg.InputDisplay != "" {
 			if _, ok := args["hold_ms"]; !ok && (name == "key" || name == "click" || name == "click_at") {
 				hold := cfg.ClickHoldMS
@@ -365,6 +377,15 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 			}
 		}
 		return captainInput(ctx, runner, frame, name, args)
+	}
+	if cfg.InputDisplay != "" && cfg.WMUnit != "" {
+		e.refocus = func(ctx context.Context) error {
+			id, err := captainWindow(ctx, runner)
+			if err != nil {
+				return err
+			}
+			return supervisorRefocus(ctx, cfg.WMUnit, id, runner, e.pause)
+		}
 	}
 	e.control.mode = cfg.Mode
 	if e.control.mode == "" {
@@ -549,6 +570,18 @@ func (e *explorer) explore(ctx context.Context) error {
 				break
 			}
 			continue
+		}
+		if loc, locErr := e.playerLocation(work); locErr == nil {
+			if e.recordFailedMove(out.OK, p, loc) {
+				if e.config.InputDisplay == "" {
+					e.noteOnce("unstuck-display", "actions-needed", "movement stuck; Unstuck requires a private input display")
+				} else {
+					unstuck := e.runRoutine(work, "unstuck", nil, "explorer")
+					if !unstuck.OK {
+						e.logf("explorer unstuck: %s", unstuck.Reason)
+					}
+				}
+			}
 		}
 		e.progress()
 		if time.Since(e.lastSummary) >= explorerSummaryEvery {
@@ -1049,15 +1082,33 @@ func (e *explorer) visited() int {
 }
 
 func (e *explorer) progress() {
-	if !e.lastProgress.IsZero() && time.Since(e.lastProgress) < explorerProgressEvery {
+	line := fmt.Sprintf("explorer: cell %d/%d, %d new actors", e.visited(), len(e.grid.Cells), e.newActors)
+	if line == e.lastProgressLine || !e.lastProgress.IsZero() && e.now().Sub(e.lastProgress) < explorerProgressEvery {
 		return
 	}
-	e.lastProgress = time.Now()
-	line := fmt.Sprintf("explorer: cell %d/%d, %d new actors", e.visited(), len(e.grid.Cells), e.newActors)
 	if err := crewmateAppend(filepath.Join(e.config.Mailbox, "reply.jsonl"), map[string]any{"v": 1, "kind": "captain", "text": line}); err != nil {
 		e.logf("explorer progress write failed")
+		return
 	}
+	e.lastProgress, e.lastProgressLine = e.now(), line
 	e.logf("%s", line)
+}
+
+func (e *explorer) recordFailedMove(ok bool, from, to explorerPoint) bool {
+	if ok || explorerDistance(from, to) >= 1.5 {
+		e.failedMoves, e.failedMoveStart = 0, time.Time{}
+		return false
+	}
+	if e.failedMoves == 0 {
+		e.failedMoveStart, e.failedMoveOrigin = e.now(), from
+	}
+	if explorerDistance(e.failedMoveOrigin, to) >= 1.5 {
+		e.failedMoves, e.failedMoveStart = 0, time.Time{}
+		return false
+	}
+	e.failedMoves++
+	return e.failedMoves >= 6 && e.now().Sub(e.failedMoveStart) >= time.Minute &&
+		(e.lastUnstuck.IsZero() || e.now().Sub(e.lastUnstuck) >= 10*time.Minute)
 }
 
 func (e *explorer) nextLeg(_ context.Context, _ explorerPoint, frontier []*explorerCell) explorerLeg {

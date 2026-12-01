@@ -437,11 +437,46 @@ func TestExplorerGatherPlantRoutine(t *testing.T) {
 
 func TestExplorerProgressRateLimit(t *testing.T) {
 	e := explorerHarness(t, &explorerGame{})
+	now := time.Now()
+	e.now = func() time.Time { return now }
 	e.progress()
+	e.progress()
+	now = now.Add(3 * time.Minute)
 	e.progress()
 	b, err := os.ReadFile(filepath.Join(e.config.Mailbox, "reply.jsonl"))
 	if err != nil || strings.Count(string(b), "\n") != 1 || !strings.Contains(string(b), `"kind":"captain"`) || !strings.Contains(string(b), "explorer: cell 0/5, 0 new actors") {
 		t.Fatalf("reply=%s err=%v", b, err)
+	}
+	e.newActors = 1
+	e.progress()
+	now = now.Add(2 * time.Minute)
+	e.progress()
+	b, err = os.ReadFile(filepath.Join(e.config.Mailbox, "reply.jsonl"))
+	if err != nil || strings.Count(string(b), "\n") != 2 {
+		t.Fatalf("reply=%s err=%v", b, err)
+	}
+}
+
+func TestExplorerStuckThresholdAndCooldown(t *testing.T) {
+	e := explorerHarness(t, &explorerGame{})
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	p := explorerPoint{X: 12}
+	for i := 0; i < 5; i++ {
+		if e.recordFailedMove(false, p, p) {
+			t.Fatal("early unstuck")
+		}
+	}
+	now = now.Add(time.Minute)
+	if !e.recordFailedMove(false, p, p) {
+		t.Fatal("unstuck not triggered")
+	}
+	e.lastUnstuck = now
+	if e.recordFailedMove(false, p, p) {
+		t.Fatal("cooldown ignored")
+	}
+	if e.recordFailedMove(true, p, p) || e.failedMoves != 0 {
+		t.Fatal("success did not reset")
 	}
 }
 

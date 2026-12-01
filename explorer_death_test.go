@@ -67,6 +67,35 @@ func explorerHubGame(w *explorerHubWorld) *explorerGame {
 	return g
 }
 
+func TestExplorerUnstuckDialogAndCooldown(t *testing.T) {
+	g := &explorerGame{}
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	var inputs []string
+	e.input = func(_ context.Context, name string, args map[string]any) error {
+		inputs = append(inputs, name)
+		if name == "key" && (args["key"] != "escape" || args["hold_ms"] != float64(700)) {
+			t.Fatalf("key=%v", args)
+		}
+		if name == "click_scaled" {
+			x, y := args["x"], args["y"]
+			if len(inputs) == 2 && (x != float64(304) || y != float64(912)) || len(inputs) == 3 && (x != float64(853) || y != float64(882)) {
+				t.Fatalf("click=%v", args)
+			}
+		}
+		return nil
+	}
+	r := e.runRoutine(explorerTestContext(t), "unstuck", nil, "operator")
+	if !r.OK || len(inputs) != 3 || len(g.calls("respawn")) != 1 {
+		t.Fatalf("result=%+v inputs=%v respawns=%v", r, inputs, g.calls("respawn"))
+	}
+	if r = e.runRoutine(explorerTestContext(t), "unstuck", nil, "operator"); r.OK || len(inputs) != 3 {
+		t.Fatalf("cooldown result=%+v inputs=%v", r, inputs)
+	}
+}
+
 const explorerExitSequence = "look_at,move_to,key e/150,pause 3s,move_to,pause 1s,look_at,key e/150,pause 3s,look_at,move"
 
 func TestExitLanderTwoStages(t *testing.T) {

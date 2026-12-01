@@ -90,6 +90,7 @@ var explorerRoutines = []Routine{
 	{"explore_frontier", "Visit one frontier cell.", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult {
 		return e.exploreFrontier(ctx, a)
 	}},
+	{"unstuck", "Use the in-game Unstuck dialog and respawn at the lander.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.unstuck(ctx) }},
 	{"status_report", "Read vitals, location, quests, and recent routines.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.statusReport(ctx) }},
 }
 
@@ -131,7 +132,7 @@ func (e *explorer) runRoutine(ctx context.Context, name string, args map[string]
 	}
 	var result RoutineResult
 	// recover_from_death handles deaths itself; status_report only reads.
-	if name == "status_report" || name == "recover_from_death" {
+	if name == "status_report" || name == "recover_from_death" || name == "unstuck" {
 		result = r.Run(ctx, e, args)
 	} else {
 		watched, endWatch := e.watchDeath(ctx)
@@ -147,6 +148,22 @@ func (e *explorer) runRoutine(ctx context.Context, name string, args map[string]
 	// A pause's cancellation is not the routine failing.
 	if !result.OK && result.Reason != errExplorerDead.Error() && errors.Is(context.Cause(ctx), errExplorerInterrupted) {
 		result.Reason = errExplorerInterrupted.Error()
+	}
+	if e.osInputCalls > e.lastOSInputChecked {
+		e.lastOSInputChecked = e.osInputCalls
+		if e.refocus == nil || ctx.Err() != nil || result.Reason == errExplorerDead.Error() || result.Reason == errExplorerInterrupted.Error() {
+			// Ignore input interrupted by a pause, death, or disabled refocus.
+		} else if result.OK {
+			e.noEffectInput = 0
+		} else {
+			e.noEffectInput++
+			if e.noEffectInput >= 3 {
+				e.noEffectInput = 0
+				if err := e.refocus(ctx); err != nil {
+					e.logf("explorer refocus: %v", err)
+				}
+			}
+		}
 	}
 	row := explorerRoutineLog{Time: time.Now().Format(time.RFC3339Nano), Name: name, By: by, RoutineResult: result}
 	e.lastRoutines = append(e.lastRoutines, row)

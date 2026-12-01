@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -258,6 +259,29 @@ func TestPrivateDisplayPlaceBaseCore(t *testing.T) {
 	}
 	if got := g.sequence("key", "click_scaled", "move_scaled", "click"); got != "key b/700,click_scaled <nil>/500,move_scaled <nil>/<nil>,click 1/1200,key q/700" {
 		t.Fatal(got)
+	}
+}
+
+func TestExplorerRefocusAfterThreeFailedOSRoutines(t *testing.T) {
+	title := "Build Base Core"
+	e := explorerHarness(t, explorerQuestGame(&title))
+	e.config.InputDisplay = ":2"
+	e.input = func(context.Context, string, map[string]any) error {
+		e.osInputCalls++
+		return errors.New("input had no effect")
+	}
+	refocuses := 0
+	e.refocus = func(context.Context) error { refocuses++; return nil }
+	for i := 0; i < 3; i++ {
+		if r := e.runRoutine(explorerTestContext(t), "place_base_core", nil, "explorer"); r.OK {
+			t.Fatal(r)
+		}
+		if refocuses != (i+1)/3 {
+			t.Fatalf("attempt=%d refocuses=%d", i+1, refocuses)
+		}
+	}
+	if r := e.controlRequest(explorerTestContext(t), "refocus", "", nil, "", "", "", nil, 0, 0); r["ok"] != true || refocuses != 2 {
+		t.Fatalf("control=%v refocuses=%d", r, refocuses)
 	}
 }
 
