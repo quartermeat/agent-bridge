@@ -11,13 +11,18 @@ import (
 )
 
 func TestSupervisorDirectProtonCommand(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "systemd-run"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	apps := filepath.Join(t.TempDir(), "steamapps")
 	cmd, err := supervisorLaunchCommand("direct-proton", ":2", apps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(apps, "common", "Proton - Experimental", "proton"), "run", filepath.Join(apps, "common", "StarRupture", "StarRupture", "Binaries", "Win64", "StarRuptureGameSteam-Win64-Shipping.exe")}
-	if len(cmd.Args) != len(want) || cmd.Args[0] != want[0] || cmd.Args[1] != want[1] || cmd.Args[2] != want[2] {
+	want := []string{filepath.Join(bin, "systemd-run"), "--user", "--scope"}
+	if len(cmd.Args) < 8 || cmd.Args[0] != want[0] || cmd.Args[1] != want[1] || cmd.Args[2] != want[2] || !strings.HasPrefix(cmd.Args[3], "--unit=starrupture-game-") || cmd.Args[4] != "--collect" || cmd.Args[5] != filepath.Join(apps, "common", "Proton - Experimental", "proton") || cmd.Args[6] != "run" {
 		t.Fatalf("args=%q", cmd.Args)
 	}
 	env := map[string]string{}

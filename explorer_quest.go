@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,9 +29,19 @@ const (
 
 // explorerObjective is the quest shown on the HUD. The game lists no done flags.
 type explorerObjective struct {
-	Title string   `json:"title"`
-	Tasks []string `json:"tasks"`
+	Title string         `json:"title"`
+	Tasks []explorerTask `json:"tasks"`
 }
+
+type explorerTask struct {
+	Text   string `json:"text"`
+	Cur    int    `json:"cur"`
+	Target int    `json:"target"`
+	Done   bool   `json:"done"`
+}
+
+var explorerCounter = regexp.MustCompile(`\[(\d+)/(\d+)\]`)
+var explorerMarkup = regexp.MustCompile(`<[^>]*>`)
 
 type explorerQuestStep struct {
 	routine string
@@ -84,9 +96,16 @@ func explorerParseObjective(result map[string]json.RawMessage) (*explorerObjecti
 		if len(row.Tasks) > 0 && explorerList(row.Tasks, &tasks) != nil {
 			return nil, errors.New("invalid objective tasks")
 		}
-		o := &explorerObjective{Title: title, Tasks: []string{}}
+		o := &explorerObjective{Title: title, Tasks: []explorerTask{}}
 		for _, t := range tasks {
-			o.Tasks = append(o.Tasks, t.Text)
+			clean := strings.Join(strings.Fields(explorerMarkup.ReplaceAllString(t.Text, "")), " ")
+			task := explorerTask{Text: clean}
+			if match := explorerCounter.FindStringSubmatch(clean); match != nil {
+				task.Cur, _ = strconv.Atoi(match[1])
+				task.Target, _ = strconv.Atoi(match[2])
+				task.Done = task.Target > 0 && task.Cur >= task.Target
+			}
+			o.Tasks = append(o.Tasks, task)
 		}
 		return o, nil
 	}
@@ -126,6 +145,16 @@ func (e *explorer) questPolicy(ctx context.Context) (handled, ran bool) {
 		return false, false
 	}
 	title := e.objective.Title
+	if strings.Contains(strings.ToLower(title), "basic building materials") {
+		if e.vitalsLow || e.now().Before(e.questRetryAt[title]) || e.noted["printer-ui-recipe"] {
+			return true, false
+		}
+		result := e.runRoutine(ctx, "materials_quest", nil, "explorer")
+		if !result.OK && ctx.Err() == nil && !inputLocked() && !e.died {
+			e.questRetryAt[title] = e.now().Add(explorerQuestRetry)
+		}
+		return true, true
+	}
 	steps, ok := explorerQuestPolicy(title)
 	if !ok {
 		e.noteOnce("quest-policy-"+title, "actions-needed", fmt.Sprintf("no policy for quest '%s'", title))

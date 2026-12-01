@@ -323,7 +323,19 @@ func supervisorLaunchCommand(mode, display, steamapps string) (*exec.Cmd, error)
 		}
 		cmd.Env = append(filtered, "DISPLAY="+display)
 	}
+	if mode == "direct-proton" {
+		if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
+			cmd = supervisorScopeCommand(cmd, systemdRun, time.Now())
+		}
+	}
 	return cmd, nil
+}
+
+func supervisorScopeCommand(game *exec.Cmd, systemdRun string, now time.Time) *exec.Cmd {
+	args := append([]string{"--user", "--scope", "--unit=starrupture-game-" + strconv.FormatInt(now.UnixNano(), 10), "--collect", game.Path}, game.Args[1:]...)
+	scope := exec.Command(systemdRun, args...)
+	scope.Env = game.Env
+	return scope
 }
 
 func (s *supervisor) statusLaunchTime() time.Time {

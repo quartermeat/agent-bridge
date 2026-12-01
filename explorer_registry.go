@@ -83,6 +83,9 @@ var explorerRoutines = []Routine{
 		return RoutineResult{OK: true, Reason: "harvested", Evidence: map[string]any{"target": target.Name}}
 	}},
 	{"mine_target", "Mine preferred ores until the quest title changes or an ore disappears (args: filter, prefer).", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult { return e.mineTarget(ctx, a) }},
+	{"materials_quest", "Mine Titanium and Wolfram to the HUD targets, then open the lander printer.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.materialsQuest(ctx) }},
+	{"enter_lander", "Enter the starting lander through the airlock.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.enterLander(ctx) }},
+	{"open_printer", "Open the Basic Item Printer and save its UI screenshot.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.openPrinter(ctx) }},
 	{"place_base_core", "Place the Base Core from the building menu on the private display.", func(ctx context.Context, e *explorer, _ map[string]any) RoutineResult { return e.placeBaseCore(ctx) }},
 	{"explore_frontier", "Visit one frontier cell.", func(ctx context.Context, e *explorer, a map[string]any) RoutineResult {
 		return e.exploreFrontier(ctx, a)

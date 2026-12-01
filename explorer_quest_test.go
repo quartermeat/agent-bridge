@@ -2,10 +2,83 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestExplorerObjectiveCounters(t *testing.T) {
+	raw, _ := json.Marshal([]any{map[string]any{"title": "Create Basic Building Materials", "tasks": []any{
+		map[string]any{"text": "Find <highlight>Titanium Ore</> <highlight>[3/12]</>"},
+		map[string]any{"text": "Find Wolfram Ore [12/12]"},
+	}}})
+	o, err := explorerParseObjective(map[string]json.RawMessage{"objectives": raw})
+	if err != nil || o == nil || len(o.Tasks) != 2 || o.Tasks[0].Text != "Find Titanium Ore [3/12]" || o.Tasks[0].Cur != 3 || o.Tasks[0].Target != 12 || o.Tasks[0].Done || !o.Tasks[1].Done {
+		t.Fatalf("objective=%+v err=%v", o, err)
+	}
+}
+
+func TestMaterialsQuestMiningAndPrinter(t *testing.T) {
+	titanium, wolfram := 0, 0
+	g := &explorerGame{actors: []any{
+		explorerTestActor("BP_TitaniumMeteOreChunk_C", "ti", "ore", 5, 0),
+		explorerTestActor("BP_WolframMeteOreChunk_C", "wo", "ore", 10, 0),
+		explorerTestActor("BP_Airlock_StartingHUB_C", "door", "door", 20, 0),
+	}}
+	g.hook = func(name string, _ map[string]any) (any, bool) {
+		switch name {
+		case "objectives":
+			return map[string]any{"objectives": []any{map[string]any{"title": "Create Basic Building Materials", "tasks": []any{
+				map[string]any{"text": fmt.Sprintf("Titanium Ore [%d/12]", titanium)},
+				map[string]any{"text": fmt.Sprintf("Wolfram Ore [%d/12]", wolfram)},
+			}}}}, true
+		case "printer_state":
+			return map[string]any{"printer_valid": true, "loc_m": map[string]any{"x": 30, "y": 0, "z": 0}}, true
+		}
+		return nil, false
+	}
+	e := explorerHarness(t, g)
+	e.config.InputDisplay, e.config.KeyHoldMS = ":2", 700
+	e.config.HarvestSeconds = 12
+	e.screenshot = func(context.Context) ([]byte, error) { return []byte("png"), nil }
+	input := e.input
+	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		if name == "click" {
+			g.mu.Lock()
+			if titanium < 12 {
+				titanium = 12
+				g.actors = g.actors[1:]
+			} else {
+				wolfram = 12
+				g.actors = g.actors[1:]
+			}
+			g.mu.Unlock()
+		}
+		return input(ctx, name, args)
+	}
+	r := e.materialsQuest(explorerTestContext(t))
+	if !r.OK || titanium != 12 || wolfram != 12 {
+		t.Fatalf("result=%+v counts=%d/%d", r, titanium, wolfram)
+	}
+	looks := g.calls("look_at")
+	if len(looks) < 4 || looks[1]["x"] != float64(5) || looks[1]["z"] != float64(2) || looks[3]["x"] != float64(10) || looks[3]["z"] != float64(2) {
+		t.Fatalf("looks=%v", looks)
+	}
+	keys := g.sequence("key")
+	if !strings.Contains(keys, "key e/700,key e/700,key e/700") {
+		t.Fatalf("keys=%s", keys)
+	}
+	if b, err := os.ReadFile(filepath.Join(e.config.StateDir, "explorer", "printer-ui.png")); err != nil || string(b) != "png" {
+		t.Fatalf("image=%q err=%v", b, err)
+	}
+	if !strings.Contains(explorerNotes(t, e), "printer UI recipe needed") {
+		t.Fatal("missing UI note")
+	}
+}
 
 func explorerTestObjectives(title string) map[string]any {
 	return map[string]any{"objectives": []any{map[string]any{"title": title, "tasks": []any{map[string]any{"text": "Obtain it"}}}}, "source": "hud", "errors": []any{}}
@@ -39,7 +112,7 @@ func TestExplorerQuestChangeNoteAndStatus(t *testing.T) {
 	}
 	status := e.controlRequest(ctx, "status", "", nil, "", "", "", nil, 0, 0)
 	o, _ := status["currentObjective"].(*explorerObjective)
-	if o == nil || o.Title != "Build Base Core" || len(o.Tasks) != 1 || o.Tasks[0] != "Obtain it" {
+	if o == nil || o.Title != "Build Base Core" || len(o.Tasks) != 1 || o.Tasks[0].Text != "Obtain it" {
 		t.Fatalf("status=%v", status)
 	}
 }

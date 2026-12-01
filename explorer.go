@@ -129,11 +129,12 @@ type explorer struct {
 	snapshot                   explorerSnapshot
 	skipControl                bool // hermetic mailbox tests do not need a listener
 
-	call   func(context.Context, string, json.RawMessage, time.Duration) map[string]any
-	input  func(context.Context, string, map[string]any) error
-	pause  func(context.Context, time.Duration) error
-	jitter func() float64
-	logf   func(string, ...any)
+	call       func(context.Context, string, json.RawMessage, time.Duration) map[string]any
+	input      func(context.Context, string, map[string]any) error
+	screenshot func(context.Context) ([]byte, error)
+	pause      func(context.Context, time.Duration) error
+	jitter     func() float64
+	logf       func(string, ...any)
 }
 
 func explorerCommand(args []string) error {
@@ -313,6 +314,7 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 	if runner == nil {
 		runner = realCaptainCommand
 	}
+	e.screenshot = func(ctx context.Context) ([]byte, error) { return captainScreenshot(ctx, runner, frame) }
 	e.input = func(ctx context.Context, name string, args map[string]any) error {
 		if cfg.InputDisplay != "" {
 			if _, ok := args["hold_ms"]; !ok && (name == "key" || name == "click" || name == "click_at") {
