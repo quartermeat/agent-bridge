@@ -93,6 +93,9 @@ func runAs(executable string, args []string) error {
 		if len(args) > 0 && args[0] == "perf" {
 			return carlPerf(args[1:], os.Stdout)
 		}
+		if len(args) > 0 && args[0] == "attention" {
+			return carlAttentionCommand(args[1:], os.Stdout)
+		}
 		return localHarnessCommandNamed("carl", args)
 	}
 	return run(args)

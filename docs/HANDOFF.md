@@ -6,6 +6,10 @@ The owner’s first priority for the agent managing Carl is to make Carl the bes
 
 Evaluate changes with comparable tasks across available backends. Record whether Carl achieved the requested outcome, how long it took, which tools failed, and what recovery cost in tokens or user intervention. Label findings observed with only one model so future sessions know what still needs verification.
 
+## Carl session supervision (2026-11-30)
+
+The interactive EPM reads the hourly PC check and bridge sessions on ordinary turns. While idle he triages new incidents every minute, logs their transitions, and surfaces decisions that need the owner. Use `carl attention` for a machine-readable view. See the [systems check guide](CARL-SYSTEM-CHECK.md) and [verification record](tasks/carl-session-attention-2026-11-30.md).
+
 ## Carl desktop grid and graphical launches (2026-11-30)
 
 The owner uses at most eight occupied cells in a 4×2 KDE/KWin grid. Ordinary agent GUIs get one cell; fullscreen requires explicit owner direction. `carl desktop` provides a read-only JSON snapshot of the current work area, windows, and occupied/free cells. `carl gui -- PROGRAM [ARG...]` refuses to launch when the grid is full or unreadable, starts the GUI detached with private logs, and leaves existing windows and focus alone. Carl's prompt requires a preflight and post-launch fit check. On this host the usable area measured 3440×1396, each cell 860×698, and the read-only live snapshot found all eight cells occupied. `carl gui -- /bin/true` refused without launching. Host `go test ./...` passed in 148.367 seconds; vet, gofmt, and diff checks passed. Both v0.55.0 binaries were installed with verified hashes and private backups; the installer restarted interactive Carl and left the game running. See `docs/CARL-GUI.md`, `docs/tasks/carl-desktop-grid-report-2026-11-30.md`, and `docs/tasks/carl-desktop-grid-host-2026-11-30.md`. A visible app launch awaits a free cell; the grid is currently full.
