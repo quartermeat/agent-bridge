@@ -1,0 +1,7 @@
+task: v1
+goal: Prepare 0.49.1 patch version for Carl host activation report
+owns: [VERSION]
+avoid: [docs, '*.go', packaging]
+checks: [git diff --check, cat VERSION]
+complexity: quick
+detail: /home/quartermeat/work/agent-bridge/docs/tasks/carl-v0491-version-2026-11-30.md
