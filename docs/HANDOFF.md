@@ -6,6 +6,10 @@ The owner’s first priority for the agent managing Carl is to make Carl the bes
 
 Evaluate changes with comparable tasks across available backends. Record whether Carl achieved the requested outcome, how long it took, which tools failed, and what recovery cost in tokens or user intervention. Label findings observed with only one model so future sessions know what still needs verification.
 
+## Carl diagnostic confirmations (2026-12-01)
+
+The owner reported repeated permission prompts while Carl inspected a stuck bridge job. The default interactive session now runs narrowly recognized read-only diagnostic commands directly. See the [permission regression check](tasks/carl-inspection-permissions-2026-12-01.md) for examples and verification.
+
 ## Carl session supervision (2026-11-30)
 
 The interactive EPM reads the hourly PC check and bridge sessions on ordinary turns. While idle he triages new incidents every minute, logs their transitions, and surfaces decisions that need the owner. Use `carl attention` for a machine-readable view. See the [systems check guide](CARL-SYSTEM-CHECK.md) and [verification record](tasks/carl-session-attention-2026-11-30.md).
