@@ -190,3 +190,7 @@ Claude jobs use `AGENT_BRIDGE_CLAUDE_BIN` (default `claude`) and write stream JS
 ### Live Carl activity
 
 Interactive `carl` writes one private, atomic activity file per session in the Digital Terrarium activity directory. The file contains a session ID, model, working directory, cumulative token usage, phase, current tool name, turn and tool counts, and a timestamp. It contains no prompt, response, tool arguments, command, or tool result. Carl updates the timestamp every two seconds, including while waiting for input or Ollama. `snapshot` and `latest` expose these fields in the `agents` entry; `watch` labels the row Carl and shows age and counts. Carl phases are `ready`, `thinking`, `tool_use`, `awaiting_confirmation`, `error`, and `cancelled`. Exited sessions are omitted, and records older than five seconds are treated as stale. Idle local completion rows remain hidden in `watch`.
+
+## Carl desktop grid
+
+Build the `carl` binary from this repository, then use `carl desktop` for a version 1, read-only JSON snapshot of the active X11 desktop's 4-column × 2-row work-area grid. `available: false` and `can_open_one_cell: false` mean Carl cannot safely open an ordinary GUI. See [Carl's GUI launch procedure](OLLAMA-HARNESS.md#carl-desktop-grid-and-gui-launches) for `carl gui -- PROGRAM [ARG...]`, its detached log, and post-launch geometry verification.

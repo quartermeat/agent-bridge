@@ -78,6 +78,12 @@ func main() {
 
 func runAs(executable string, args []string) error {
 	if filepath.Base(executable) == "carl" {
+		if len(args) > 0 && args[0] == "desktop" {
+			return carlDesktopCommand(args[1:], os.Stdout)
+		}
+		if len(args) > 0 && args[0] == "gui" {
+			return carlGUICommand(args[1:], os.Stdout)
+		}
 		if len(args) > 0 && args[0] == "system-check" {
 			return systemCheckCommand(args[1:], os.Stdout)
 		}

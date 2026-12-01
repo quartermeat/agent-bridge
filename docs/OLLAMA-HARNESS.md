@@ -66,3 +66,17 @@ The repo must be an existing Git repository root under `~/work`; Codex cannot ru
 Ollama token counts come from `prompt_eval_count` and `eval_count` and are recorded in `turn.completed` events and the job usage field. Jobs wait for existing local model leases so GPU renders can yield the pinned model. Missing models, server failures, and Ollama errors fail the job visibly in `show`.
 
 Carl publishes a private activity record throughout each interactive session. `agent-bridge snapshot` and `latest` use `provider: "carl"`; `watch` labels the row `carl` and shows its model, working directory, phase, age, cumulative tokens, turn/tool counts, and current tool name only. Generic local completions and loaded Ollama models retain `provider: "local"`. The record is refreshed every two seconds, even while awaiting input or a model response. It contains no conversation or tool payload text. A model switch updates the existing session record; distinct Carl processes retain distinct IDs. Exit removes the session from live views, and a crashed process ages out after five seconds.
+
+## Carl desktop grid and GUI launches
+
+`carl desktop` prints version 1 JSON for the current host `DISPLAY`. It reads X11/KWin state with bounded `xprop` and `xdotool` calls. The response includes screen and work-area dimensions, the current desktop, eight row-major cell bounds (`0`–`7`), ordinary visible windows with geometry and intersected cells, occupied and free cell indices, and `can_open_one_cell`. Desktop/dock, hidden, skip-taskbar, and other-desktop windows are excluded. When X11 is unavailable, `available` is false, `can_open_one_cell` is false, and the command exits nonzero. The snapshot never changes window state.
+
+For an ordinary graphical task, Carl first runs `carl desktop`. If `can_open_one_cell` is true, it starts the app with an argv command, for example:
+
+```bash
+carl gui -- /usr/bin/konsole --separate
+```
+
+`carl gui` repeats the preflight and refuses launch when the grid is full or status is unavailable. It starts the program in a detached session with inherited host `DISPLAY` and `XAUTHORITY`; stdout and stderr go to a mode-600 log under `~/.local/state/agent-bridge/carl/gui-logs/` (or `AGENT_BRIDGE_STATE_DIR`). Its version 1 JSON gives the PID, log path, and preflight snapshot. This survives Carl's ordinary command tool's 30-second process-group timeout. Quote shell arguments normally when writing the `run_command` text; `carl gui` passes them as argv without an additional shell. Use an absolute program path when practical.
+
+After launch, run `carl desktop` again, identify the new window by PID/application and name as available, and confirm its geometry intersects exactly one cell and stays within that cell. The existing KWin tiler places windows; this launcher does not move, focus, resize, or maximize them. If no cell is free, a window spans cells, or an app refuses a single cell, stop and ask the owner. Fullscreen is reserved for explicit owner direction outside this ordinary launcher. Do not disturb existing windows or input focus to make room.
