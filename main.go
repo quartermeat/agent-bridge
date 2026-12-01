@@ -103,11 +103,13 @@ func runAs(executable string, args []string) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agent-bridge start|request|request-status|launcher|local-model|local-queue|schedule|telegram|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain|explorer|game-supervisor|explorer-mcp|captain-overlay|input|input-guard")
+		return errors.New("usage: agent-bridge start|nudge|request|request-status|launcher|local-model|local-queue|schedule|telegram|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain|explorer|game-supervisor|explorer-mcp|captain-overlay|input|input-guard")
 	}
 	switch args[0] {
 	case "start":
 		return start(args[1:])
+	case "nudge":
+		return nudgeCommand(args[1:])
 	case "local":
 		return localHarnessCommand(args[1:])
 	case "request":

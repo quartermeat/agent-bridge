@@ -1,0 +1,14 @@
+[Unit]
+Description=Agent Bridge Factorio crew nudge watchdog
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/agent-bridge nudge
+Restart=always
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

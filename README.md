@@ -302,3 +302,11 @@ systemctl --user restart agent-bridge-monitor.service
 ```
 
 Every commit bumps `VERSION` and gets a matching annotated tag.
+
+## nudge
+
+`agent-bridge nudge` watches the Factorio victory EPM's status file and asks the owner Claude session to resume the crew after sustained idle time. It reads `~/.local/state/factorio-victory-epm/status.json` and writes its own atomic status snapshot and append-only events to `~/.local/state/agent-bridge/nudge/`. Watchers can read `status.json` (`idle`, `idle_since`, `reasons`, `last_poke_at`, `last_poke_ok`, `pokes_today`, `last_error`) and `events.jsonl`. The watchdog retains poke and idle timing across restarts.
+
+The default check interval is 2 minutes. A nonworking phase, a game tick frozen for 5 minutes, a source observation older than 10 minutes, or fewer than 12 labs in `line-working` for 10 minutes starts an idle stretch. After 4 continuous idle minutes, nudge runs headless Claude with only `SendMessage` and `ListAgents` allowed and instructs it to send one cross-session message to `agent-bridge-39`. It uses `claude-haiku-5-5` by default to keep pokes inexpensive. It repeats at most every 20 minutes until the crew recovers, then sends one recovery message. Missing or invalid source status counts as idle. The watchdog does not operate the game or restart services.
+
+Run `agent-bridge nudge --dry-run` to inspect decisions without invoking Claude. Flags include `--status`, `--state-dir`, `--to`, `--claude-bin`, `--claude-model`, `--interval`, `--idle-after`, `--repoke-every`, `--working-phases`, `--min-labs`, `--line-working-grace`, `--tick-frozen`, `--stale`, `--timeout`, and `--recovery=false`. The service template is `packaging/agent-bridge-nudge.service`. After installing the binary, copy the unit into `~/.config/systemd/user/`, reload the user daemon, and enable the unit to start it across logins.
