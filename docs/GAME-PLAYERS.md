@@ -22,6 +22,22 @@ This is a convergence plan, not a rewrite. Both games keep working at every step
 | Memory | Captain notes file (`game_notes`), `map.jsonl`, `routines.jsonl` | EPM `status.json`/`events.jsonl`, plan logs |
 | Game process + display | `game-supervisor`, display `:2`, VNC 5902 | `campaign.sh`, `factorio-view.py` Xvfb `:3`, VNC 5903 |
 
+## Owner decisions (2026-11-30)
+
+- **Crewmate is the one game-agnostic agent.** Explorer is a *subrole* of
+  crewmate, not a separate entity. In StarRupture today they are two programs
+  driving one character; they become one crewmate with an explorer mode.
+- **Game plugin layer.** Everything game-specific (mailbox vs RCON, quest HUD vs
+  tech tree, routines, entity names) lives in a per-game plugin. Crewmate,
+  explorer, supervision, memory and delegation never import game code.
+- **Shared chest.** When roles hand off (for example, crewmate empties its
+  inventory so explorer can pick items up and use them), they do it through a
+  designated shared container. This is a core concept with a per-game plugin
+  implementation (Factorio: a chest Crew places and remembers; StarRupture: a
+  storage container near the lander). Script it early, because every handoff
+  and recovery path uses it.
+- **Camera follows the crewmate** in each game's live view.
+
 ## Target shape
 
 One `agent-bridge` game layer with a small adapter per game:
@@ -47,6 +63,9 @@ LLM is called on stalls and objective changes, not every tick.
 
 1. **P0, now.** Factorio progress continues on its own stack. Record shared
    conventions: notes line format, trigger names, report v2, `host-gaps`.
+   Define the plugin interface (observe, objectives, typed actions, routines,
+   evidence, shared chest, camera) as a Go interface in agent-bridge, with no
+   behaviour change yet. Add the shared chest to the Factorio mod first.
 2. **P1, move the decision core.** Move `factorio-victory-epm`'s generic parts
    (pending-action ledger, backoff, decision validation, worker delegation,
    integration ack, host-gaps) into `agent-bridge` as `agent-bridge game-epm
