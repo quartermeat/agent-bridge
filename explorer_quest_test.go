@@ -44,6 +44,66 @@ func TestExplorerQuestChangeNoteAndStatus(t *testing.T) {
 	}
 }
 
+func TestPrivateDisplayMeteoriteRecipe(t *testing.T) {
+	title := "Collect Meteorite Heart"
+	g := explorerQuestGame(&title, explorerTestActor("BP_TipMeteOre_C", "tip", "ore", 8, 0))
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	e.config.KeyHoldMS = 700
+	e.config.HarvestSeconds = 60
+	old := e.input
+	clicks := 0
+	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		if name == "click" {
+			clicks++
+			if clicks == 12 {
+				g.mu.Lock()
+				title = "Build Base Core"
+				g.mu.Unlock()
+			}
+		}
+		return old(ctx, name, args)
+	}
+	r := e.runRoutine(explorerTestContext(t), "mine_target", nil, "operator")
+	if !r.OK || r.Reason != "objective changed" || clicks != 12 {
+		t.Fatalf("result=%+v clicks=%d", r, clicks)
+	}
+	if got := g.sequence("key", "click", "pause"); !strings.HasPrefix(got, "key 1/700,click 1/3000,pause 1.5s,click 1/3000") {
+		t.Fatal(got)
+	}
+	if got := g.calls("look_at"); len(got) != 1 || got[0]["z"] != 2.8 {
+		t.Fatalf("look=%v", got)
+	}
+}
+
+func TestPrivateDisplayPlaceBaseCore(t *testing.T) {
+	title := "Build Base Core"
+	g := explorerQuestGame(&title)
+	e := explorerHarness(t, g)
+	e.config.InputDisplay = ":2"
+	e.config.KeyHoldMS, e.config.ClickHoldMS, e.config.PlaceHoldMS = 700, 500, 1200
+	e.config.BaseCoreX, e.config.BaseCoreY = 440, 300
+	old := e.input
+	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		if name == "click_scaled" && (args["x"] != float64(440) || args["y"] != float64(300)) {
+			t.Fatalf("tile=%v", args)
+		}
+		if name == "key" && args["key"] == "q" {
+			g.mu.Lock()
+			title = "Create Basic Building Materials"
+			g.mu.Unlock()
+		}
+		return old(ctx, name, args)
+	}
+	r := e.runRoutine(explorerTestContext(t), "place_base_core", nil, "operator")
+	if !r.OK || r.Reason != "objective changed" {
+		t.Fatalf("result=%+v", r)
+	}
+	if got := g.sequence("key", "click_scaled", "move_scaled", "click"); got != "key b/700,click_scaled <nil>/500,move_scaled <nil>/<nil>,click 1/1200,key q/700" {
+		t.Fatal(got)
+	}
+}
+
 func TestExplorerMeteoritePolicy(t *testing.T) {
 	title := "Collect Meteorite Heart"
 	g := explorerQuestGame(&title,

@@ -39,7 +39,8 @@ type explorerQuestStep struct {
 // explorerQuestPolicies maps a part of an objective title to a routine chain.
 var explorerQuestPolicies = map[string][]explorerQuestStep{
 	"Meteorite Heart": {{"mine_target", map[string]any{"filter": "MeteOre", "prefer": []string{"TipMeteOre", "MediumMeteOre"}}}},
-	// TODO: "Base Core": build it with the Building Tool.
+	"Base Core":       {{"place_base_core", nil}},
+	// TODO: "Basic Building Materials": mine Titanium and Wolfram, then print 120 at the lander's Basic Item Printer.
 	// TODO: "Titanium": mine Titanium ore.
 	// TODO: "Wolfram": mine Wolfram ore.
 	// TODO: "print": print components at the lander printer.
@@ -130,11 +131,10 @@ func (e *explorer) questPolicy(ctx context.Context) (handled, ran bool) {
 		e.noteOnce("quest-policy-"+title, "actions-needed", fmt.Sprintf("no policy for quest '%s'", title))
 		return false, false
 	}
-	// Every current step mines, which --harvest-seconds 0 disables.
-	if e.config.HarvestSeconds <= 0 {
-		return false, false
+	if e.vitalsLow || e.now().Before(e.questRetryAt[title]) {
+		return true, false
 	}
-	if e.vitalsLow || e.oresMined[title] >= explorerMineOres || e.now().Before(e.questRetryAt[title]) {
+	if steps[0].routine == "mine_target" && (e.config.HarvestSeconds <= 0 || e.oresMined[title] >= explorerMineOres) {
 		return true, false
 	}
 	for _, step := range steps {
@@ -142,7 +142,9 @@ func (e *explorer) questPolicy(ctx context.Context) (handled, ran bool) {
 			break
 		}
 		args := maps.Clone(step.args)
-		args["max"] = explorerMineOres - e.oresMined[title]
+		if step.routine == "mine_target" {
+			args["max"] = explorerMineOres - e.oresMined[title]
+		}
 		result := e.runRoutine(ctx, step.routine, args, "explorer")
 		ran = true
 		if !result.OK {
@@ -155,7 +157,7 @@ func (e *explorer) questPolicy(ctx context.Context) (handled, ran bool) {
 		if e.objective == nil || e.objective.Title != title {
 			break
 		}
-		if e.oresMined[title] >= explorerMineOres {
+		if step.routine == "mine_target" && e.oresMined[title] >= explorerMineOres {
 			e.noteOnce("quest-exhausted-"+title, "actions-needed", fmt.Sprintf("mined %d ores but quest '%s' did not change", e.oresMined[title], title))
 		}
 	}
@@ -231,7 +233,11 @@ func (e *explorer) approachOre(ctx context.Context, ore explorerActor) (bool, er
 			reached = explorerDistance(p, ore.Loc) <= explorerMineCloseM
 		}
 		if reached {
-			_, err := e.tool(ctx, "look_at", map[string]any{"x": ore.Loc.X, "y": ore.Loc.Y, "z": ore.Loc.Z}, crewmateToolTimeout)
+			z := ore.Loc.Z
+			if e.config.InputDisplay != "" {
+				z += 1.3
+			}
+			_, err := e.tool(ctx, "look_at", map[string]any{"x": ore.Loc.X, "y": ore.Loc.Y, "z": z}, crewmateToolTimeout)
 			return err == nil, err
 		}
 	}
@@ -303,8 +309,13 @@ func (e *explorer) mineTarget(ctx context.Context, args map[string]any) RoutineR
 			}
 			return gone, ctx.Err()
 		}
-		finished, err := e.fireHarvester(ctx, done)
-		if err == nil && !finished {
+		var finished bool
+		if e.config.InputDisplay != "" {
+			finished, err = e.fireMeteoriteRecipe(ctx, changed)
+		} else {
+			finished, err = e.fireHarvester(ctx, done)
+		}
+		if err == nil && !finished && e.config.InputDisplay == "" {
 			// The HUD and the world may lag behind the last burst.
 			if err = e.pause(ctx, time.Second); err == nil {
 				finished, err = done()
@@ -328,4 +339,92 @@ func (e *explorer) mineTarget(ctx context.Context, args map[string]any) RoutineR
 		return RoutineResult{OK: true, Reason: reason, Evidence: map[string]any{"target": ore.Name}}
 	}
 	return RoutineResult{Reason: explorerMineNoResult, Evidence: map[string]any{"tried": limit, "unreachable": unreachable}}
+}
+
+// fireMeteoriteRecipe follows the holds and gaps proven on the private display.
+// Only the HUD title confirms that the Heart was collected.
+func (e *explorer) fireMeteoriteRecipe(ctx context.Context, changed func() bool) (bool, error) {
+	if err := e.pressKey(ctx, "1"); err != nil {
+		return false, err
+	}
+	remaining := time.Duration(e.config.HarvestSeconds) * time.Second
+	for burst := 0; burst < 12; burst++ {
+		if burst > 0 {
+			if remaining <= 1500*time.Millisecond {
+				break
+			}
+			if err := e.pause(ctx, 1500*time.Millisecond); err != nil {
+				return false, err
+			}
+			remaining -= 1500 * time.Millisecond
+		}
+		fire := min(remaining, 3*time.Second)
+		if fire <= 0 {
+			break
+		}
+		if err := e.fireInput(ctx, fire); err != nil {
+			return false, err
+		}
+		remaining -= fire
+		if err := e.refreshObjective(ctx); err != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if changed() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *explorer) placeBaseCore(ctx context.Context) RoutineResult {
+	if e.config.InputDisplay == "" {
+		return RoutineResult{Reason: "private input display required"}
+	}
+	if err := e.refreshObjective(ctx); err != nil {
+		return routineError(err)
+	}
+	if e.objective == nil {
+		return RoutineResult{Reason: "objective unavailable"}
+	}
+	title := e.objective.Title
+	if !strings.Contains(strings.ToLower(title), "base core") {
+		return RoutineResult{Reason: "Base Core objective not active"}
+	}
+	if err := e.pressKey(ctx, "b"); err != nil {
+		return routineError(err)
+	}
+	x, y := e.config.BaseCoreX, e.config.BaseCoreY
+	if x == 0 && y == 0 {
+		x, y = 440, 300
+	}
+	click := func(hold int) error {
+		return e.input(ctx, "click_scaled", map[string]any{"x": float64(x), "y": float64(y), "button": float64(1), "hold_ms": float64(hold)})
+	}
+	hold := e.config.ClickHoldMS
+	if hold == 0 {
+		hold = 500
+	}
+	if err := click(hold); err != nil {
+		return routineError(err)
+	}
+	if err := e.input(ctx, "move_scaled", map[string]any{"x": float64(960), "y": float64(540)}); err != nil {
+		return routineError(err)
+	}
+	place := e.config.PlaceHoldMS
+	if place == 0 {
+		place = 1200
+	}
+	if err := e.fireInput(ctx, time.Duration(place)*time.Millisecond); err != nil {
+		return routineError(err)
+	}
+	if err := e.pressKey(ctx, "q"); err != nil {
+		return routineError(err)
+	}
+	if err := e.refreshObjective(ctx); err != nil {
+		return routineError(err)
+	}
+	if e.objective != nil && e.objective.Title != title {
+		return RoutineResult{OK: true, Reason: "objective changed"}
+	}
+	return RoutineResult{Reason: "Base Core placement not confirmed"}
 }

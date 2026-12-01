@@ -39,6 +39,9 @@ type supervisor struct {
 	launch                            func() error
 	displayReady                      func() error
 	launchMode                        string
+	pawn                              func() bool
+	splashSpace                       func() error
+	lastSplash                        time.Time
 	logf                              func(string, ...any)
 	status                            supervisorStatus
 	lastHeartbeat                     time.Time
@@ -109,6 +112,35 @@ func gameSupervisorCommand(args []string) error {
 	s := &supervisor{mailbox: *mailbox, stateDir: *stateDir, notes: *notes, procDir: "/proc", killHung: *killHung, now: time.Now, logf: log.Printf, launchMode: *launchMode}
 	if *display != "" {
 		s.displayReady = func() error { return supervisorDisplayReady(*display) }
+		runner, err := captainInputDisplay(*display, false)
+		if err != nil {
+			return err
+		}
+		s.pawn = func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result := mailboxCallGame(ctx, s.mailbox, "player_state", nil, 4*time.Second)
+			if bad, _ := result["isError"].(bool); bad {
+				return false
+			}
+			body, ok := explorerText(result)
+			if !ok {
+				return false
+			}
+			var state struct {
+				Loc json.RawMessage `json:"loc"`
+			}
+			if json.Unmarshal([]byte(body), &state) != nil {
+				return false
+			}
+			_, hasPawn := explorerPointFrom(state.Loc, 100)
+			return hasPawn
+		}
+		s.splashSpace = func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			return captainInput(ctx, runner, nil, "key", map[string]any{"key": "space", "hold_ms": float64(500)})
+		}
 	}
 	s.launch = func() error {
 		cmd, err := supervisorLaunchCommand(*launchMode, *display, *steamapps)
@@ -174,6 +206,16 @@ func (s *supervisor) tick() error {
 		s.logf("game supervisor: heartbeat did not arrive; retry after %s", s.nextLaunch.Format(time.RFC3339))
 	}
 	paused := supervisorExists(filepath.Join(s.stateDir, "game-supervisor", "paused")) || supervisorExists(filepath.Join(s.mailbox, "captain.stop"))
+	if pid != 0 && !paused && s.pawn != nil && s.splashSpace != nil && supervisorExists(filepath.Join(s.mailbox, "hello.json")) &&
+		!s.statusLaunchTime().IsZero() && now.Sub(s.statusLaunchTime()) > time.Minute &&
+		(s.lastSplash.IsZero() || now.Sub(s.lastSplash) >= 30*time.Second) {
+		if !s.pawn() {
+			s.lastSplash = now
+			if err := s.splashSpace(); err != nil {
+				s.logf("game supervisor splash Space failed: %v", err)
+			}
+		}
+	}
 	if pid != 0 && age > supervisorHeartbeatStale && supervisorExists(filepath.Join(s.mailbox, "hello.json")) && !mainMenu {
 		if !s.notedHung {
 			s.logf("game supervisor: game heartbeat stale for %s (pid %d)", age.Round(time.Second), pid)
@@ -217,6 +259,7 @@ func (s *supervisor) tick() error {
 			}
 			s.status.LastLaunch = now.Format(time.RFC3339)
 			s.status.LaunchesToday++
+			s.lastSplash = time.Time{}
 			s.launchDeadline = now.Add(supervisorLaunchTimeout)
 			s.logf("game supervisor: launched StarRupture via %s", s.launchMode)
 		}

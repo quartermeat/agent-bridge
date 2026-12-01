@@ -91,7 +91,7 @@ The optional user daemon is `packaging/agent-bridge-voice.service`. Install it u
 
 Run the game on a separate GPU-backed Xorg display before enabling these options. The supervisor accepts `--display :2 --launch direct-proton` and checks that the display is ready before each launch. `--steamapps DIR` overrides the default `~/.steam/debian-installation/steamapps`; direct Proton sets the game compatibility environment. The default `--launch steam` retains the existing Steam URL launch.
 
-Pass `--input-display :2` to `explorer`, `explorer-mcp`, and `crewmate --angel` (or `crewmate-mcp`). This binds their X window lookup, screenshots, and OS key/mouse commands to :2. The explorer uses its legacy key and click actions on this display while game-mod movement and hotbar tools remain available. The option refuses the inherited display and :0 unless `--allow-user-display` is explicitly set. `--os-input` alone retains its existing behavior. The packaged units show commented example command lines; update your installed units for this configuration.
+Pass `--input-display :2` to `explorer`, `explorer-mcp`, and `crewmate --angel` (or `crewmate-mcp`). This binds their X window lookup, screenshots, and OS key/mouse commands to :2. Explorer keys are held for 700 ms and ordinary clicks for 500 ms by default on this display; set `--key-hold-ms` and `--click-hold-ms` to adjust them. `--place-hold-ms` defaults to 1200 ms. The private display defaults `--harvest-seconds` to 60 so the full Meteorite Heart recipe can run. The option refuses the inherited display and :0 unless `--allow-user-display` is explicitly set. `--os-input` alone retains its existing behavior. The packaged units show commented example command lines; update your installed units for this configuration.
 
 `agent-bridge game-supervisor` checks the StarRupture process and Crewmate mod heartbeat. If the game is absent, it writes `autostart.flag` to the mod mailbox and launches `steam steam://rungameid/1631270`, then waits up to five minutes for a heartbeat. Repeated failures back off to 30 minutes. It never sends OS keyboard or mouse input or raises a window. The mod handles Continue and character selection in-game. `agent-bridge game-supervisor status` prints `<state>/game-supervisor/status.json`.
 
@@ -159,7 +159,8 @@ It stops after `--minutes` (0 means no limit), on SIGTERM, when every cell is vi
 
 | Title contains | Routine |
 |---|---|
-| `Meteorite Heart` | `mine_target` with `filter: "MeteOre"`, `prefer: ["TipMeteOre", "MediumMeteOre"]` |
+| `Meteorite Heart` | `mine_target` with `filter: "MeteOre"`, `prefer: ["TipMeteOre", "MediumMeteOre"]`; on the private display, aim 1.3 m above the ore centre, hold key 1, then fire up to twelve 3 s bursts separated by 1.5 s, stopping when the objective title changes |
+| `Base Core` | `place_base_core` on the private display: open the building menu with B, select the first tile at (440,300) scaled from 1920x1080, hold LMB to place, then Q to cancel the next preview. Set `--base-core-x` and `--base-core-y` for a different tile. |
 
 The policy uses at most 3 ores per title in one run of the explorer, counting unreachable ones; if the title still has not changed, it writes an `actions-needed` note and goes on exploring. After a failed run, such as when no preferred ore is nearby, it waits 2 min before trying again. A title without a policy gets one `actions-needed` note, `no policy for quest '<title>'`, and exploring continues, including `harvest_nearest_ore`. If `objectives` is disabled, fails or shows no quest, the explorer behaves as it would without it. `--harvest-seconds 0` also disables the policy's mining.
 
@@ -189,7 +190,7 @@ The policy uses at most 3 ores per title in one run of the explorer, counting un
 
 It gives up on the items if the site cannot be reached, or after 5 failed travel or pickup attempts. There is no limit on repeated deaths: each one starts a new recovery. The pending recovery is kept in memory only, so restarting the explorer forgets it unless the player is still dead. If the explorer starts while the player is dead, with no saved grid and no `--home`, it respawns first so the death location does not become home. In manual mode, run the routine yourself.
 
-Each ore or plant is tried once per run. Key and mouse input use the Captain's `xdotool` helper, which focuses the game window. The routines assume that no game menu is open.
+Each ore or plant is tried once per run. Key and mouse input use the Captain's `xdotool` helper, which focuses the game window. The routines assume that no game menu is open. With `game-supervisor --display :2`, a game that has sent `hello.json` but has no pawn after 60 seconds receives Space held for 500 ms, at most once every 30 seconds until a pawn appears.
 
 Current limits: heat is handled by timing because the Harvester's heat is not read. `gather_plant` only works if the mod's `nearby` reports the plant as an `interactable` or `pickup` with `Hydrobulb` or `plant` in its name; this has not been confirmed in game. Quest matching looks for the English words ore, titanium, wolfram, calcium and meteorite.
 

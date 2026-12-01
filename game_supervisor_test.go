@@ -38,6 +38,37 @@ func TestSupervisorDirectProtonCommand(t *testing.T) {
 	}
 }
 
+func TestSupervisorSplashSpaceThrottleAndPawn(t *testing.T) {
+	mailbox, state, proc := t.TempDir(), t.TempDir(), t.TempDir()
+	pidDir := filepath.Join(proc, "123")
+	if err := os.Mkdir(pidDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "cmdline"), []byte("StarRuptureGameSteam-Win64-Shipping.exe\x00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mailbox, "hello.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	calls, hasPawn := 0, false
+	s := &supervisor{mailbox: mailbox, stateDir: state, procDir: proc, now: func() time.Time { return now }, logf: func(string, ...any) {}, pawn: func() bool { return hasPawn }, splashSpace: func() error { calls++; return nil }, status: supervisorStatus{LastLaunch: now.Add(-61 * time.Second).Format(time.RFC3339)}}
+	for _, step := range []struct {
+		advance time.Duration
+		pawn    bool
+		want    int
+	}{{0, false, 1}, {10 * time.Second, false, 1}, {20 * time.Second, false, 2}, {30 * time.Second, true, 2}} {
+		now = now.Add(step.advance)
+		hasPawn = step.pawn
+		if err := s.tick(); err != nil {
+			t.Fatal(err)
+		}
+		if calls != step.want {
+			t.Fatalf("calls=%d want=%d", calls, step.want)
+		}
+	}
+}
+
 func TestSupervisorDisplayBackoff(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	launches := 0

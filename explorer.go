@@ -66,14 +66,15 @@ type explorerGrid struct {
 }
 
 type explorerConfig struct {
-	Mailbox, StateDir, Notes, FoodKey, FoodItems, Mode string
-	CellM, RadiusM                                     float64
-	Minutes                                            float64
-	HarvestSeconds                                     int
-	OSInput                                            bool
-	InputDisplay                                       string
-	AllowUserDisplay                                   bool
-	Home                                               *explorerPoint
+	Mailbox, StateDir, Notes, FoodKey, FoodItems, Mode        string
+	CellM, RadiusM                                            float64
+	Minutes                                                   float64
+	HarvestSeconds                                            int
+	KeyHoldMS, ClickHoldMS, PlaceHoldMS, BaseCoreX, BaseCoreY int
+	OSInput                                                   bool
+	InputDisplay                                              string
+	AllowUserDisplay                                          bool
+	Home                                                      *explorerPoint
 }
 
 // explorerActor is one nearby result, with its location converted to metres.
@@ -161,6 +162,11 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.StringVar(&cfg.FoodKey, "food-key", "4", "Hotbar key for food")
 	f.StringVar(&cfg.FoodItems, "food-items", "Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb", "Comma-separated consumable name matches")
 	f.IntVar(&cfg.HarvestSeconds, "harvest-seconds", 30, "Longest ore harvest in seconds (0 disables)")
+	f.IntVar(&cfg.KeyHoldMS, "key-hold-ms", 700, "Private-display key hold in milliseconds")
+	f.IntVar(&cfg.ClickHoldMS, "click-hold-ms", 500, "Private-display click hold in milliseconds")
+	f.IntVar(&cfg.PlaceHoldMS, "place-hold-ms", 1200, "Base Core placement hold in milliseconds")
+	f.IntVar(&cfg.BaseCoreX, "base-core-x", 440, "Base Core menu tile x at 1920x1080")
+	f.IntVar(&cfg.BaseCoreY, "base-core-y", 300, "Base Core menu tile y at 1920x1080")
 	f.BoolVar(&cfg.OSInput, "os-input", false, "Allow legacy OS keyboard and mouse input")
 	f.StringVar(&cfg.InputDisplay, "input-display", "", "Private X display for OS input and screenshots")
 	f.BoolVar(&cfg.AllowUserDisplay, "allow-user-display", false, "Allow OS input on the inherited display")
@@ -179,7 +185,9 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	}
 	if f.NArg() != 0 || !finite(cfg.CellM) || !finite(cfg.RadiusM) || !finite(cfg.Minutes) ||
 		cfg.CellM <= 0 || cfg.RadiusM < cfg.CellM || cfg.RadiusM > 10000 || cfg.RadiusM/cfg.CellM > 200 ||
-		cfg.Minutes < 0 || (cfg.Mode != "autonomous" && cfg.Mode != "manual") || cfg.HarvestSeconds < 0 || cfg.HarvestSeconds > 300 {
+		cfg.Minutes < 0 || (cfg.Mode != "autonomous" && cfg.Mode != "manual") || cfg.HarvestSeconds < 0 || cfg.HarvestSeconds > 300 ||
+		cfg.KeyHoldMS < 1 || cfg.KeyHoldMS > 3000 || cfg.ClickHoldMS < 1 || cfg.ClickHoldMS > 3000 || cfg.PlaceHoldMS < 1 || cfg.PlaceHoldMS > 3000 ||
+		cfg.BaseCoreX < 0 || cfg.BaseCoreX >= 1920 || cfg.BaseCoreY < 0 || cfg.BaseCoreY >= 1080 {
 		return cfg, errors.New("invalid explorer arguments")
 	}
 	if cfg.InputDisplay != "" {
@@ -187,6 +195,15 @@ func explorerArgs(args []string) (explorerConfig, error) {
 			return cfg, err
 		}
 		cfg.OSInput = true
+		harvestSet := false
+		f.Visit(func(option *flag.Flag) {
+			if option.Name == "harvest-seconds" {
+				harvestSet = true
+			}
+		})
+		if !harvestSet {
+			cfg.HarvestSeconds = 60
+		}
 	}
 	if _, ok := captainKey(cfg.FoodKey); !ok {
 		return cfg, errors.New("invalid food key")
@@ -297,6 +314,46 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 		runner = realCaptainCommand
 	}
 	e.input = func(ctx context.Context, name string, args map[string]any) error {
+		if cfg.InputDisplay != "" {
+			if _, ok := args["hold_ms"]; !ok && (name == "key" || name == "click" || name == "click_at") {
+				hold := cfg.ClickHoldMS
+				if name == "key" {
+					hold = cfg.KeyHoldMS
+				}
+				if hold == 0 {
+					if name == "key" {
+						hold = 700
+					} else {
+						hold = 500
+					}
+				}
+				args["hold_ms"] = float64(hold)
+			}
+			if name == "click_scaled" || name == "move_scaled" {
+				id, err := captainWindow(ctx, runner)
+				if err != nil {
+					return err
+				}
+				geometry, err := runner(ctx, nil, "xdotool", "getwindowgeometry", id)
+				if err != nil {
+					return err
+				}
+				var w, h int
+				for _, line := range strings.Split(string(geometry), "\n") {
+					if _, err := fmt.Sscanf(strings.TrimSpace(line), "Geometry: %dx%d", &w, &h); err == nil {
+						break
+					}
+				}
+				if w <= 0 || h <= 0 {
+					return errors.New("invalid game window geometry")
+				}
+				f := &captainFrame{id: id, width: 1920, height: 1080, windowW: w, windowH: h}
+				if name == "move_scaled" {
+					return captainInput(ctx, runner, f, "move_mouse", args)
+				}
+				return captainInput(ctx, runner, f, "click_at", args)
+			}
+		}
 		return captainInput(ctx, runner, frame, name, args)
 	}
 	e.control.mode = cfg.Mode

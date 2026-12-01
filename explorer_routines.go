@@ -151,7 +151,14 @@ func (e *explorer) pressKey(ctx context.Context, key string) error {
 		return err
 	}
 	if e.config.OSInput {
-		return e.input(ctx, "key", map[string]any{"key": key, "hold_ms": float64(explorerKeyHoldMS)})
+		hold := explorerKeyHoldMS
+		if e.config.InputDisplay != "" {
+			hold = e.config.KeyHoldMS
+			if hold == 0 {
+				hold = 700
+			}
+		}
+		return e.input(ctx, "key", map[string]any{"key": key, "hold_ms": float64(hold)})
 	}
 	var name string
 	var args map[string]any
