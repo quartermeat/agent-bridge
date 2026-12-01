@@ -1,0 +1,7 @@
+# Carl desktop grid host activation
+
+The reviewed v0.55.0 release (`4acbd12`) passed the combined host `go test ./...` in 148.367 seconds, `go vet ./...`, gofmt, and `git diff --check`. A temporary build of the worker revision queried the live desktop successfully before integration. It reported the 3440×1440 screen, 3440×1396 work area, eight 860×698 cells, and every cell occupied. Its `carl gui -- /bin/true` preflight refused the launch with exit 1; no window or test program was started.
+
+The tagged release was built and installed by `python3 docs/tasks/carl-v051-install.py` as the desktop user. Both installed binaries match SHA-256 `af8c9c986b53fea67ae6c7dcce7e2070a2b9a2b8a1c93f2d537d3cb929d99498`. Previous binaries are backed up privately under `~/.local/state/agent-bridge/carl-v0.55.0-backup-20261201T022901Z`. The installer terminated Carl PID 3865323 and opened a new interactive terminal with Carl PID 4178954 and the prior `--model gpt-oss:20b --yes --write` flags. The bridge snapshot showed the new session ready and StarRupture still running.
+
+The installed binary repeated the live `carl desktop` check successfully: `available:true`, `occupied_cells:[0,1,2,3,4,5,6,7]`, `free_cells:[]`, `can_open_one_cell:false`. Installed `carl gui -- /bin/true` again refused with `desktop grid is full; ask the owner to free or select space`. No existing window was moved, resized, focused, or closed by the checks. A visible GUI launch was not tested because the owner’s grid is full; after a cell is available, Carl must verify the launched app fits one cell.
