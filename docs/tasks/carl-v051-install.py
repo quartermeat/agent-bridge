@@ -91,12 +91,14 @@ def main() -> None:
         for name in NAMES:
             subprocess.run([str(HOME / ".local/bin/go"), "build", "-o", str(build / name), "."], cwd=REPO, check=True)
         expected = {name: digest(build / name) for name in NAMES}
+        changed = False
         for name in NAMES:
             target = BIN / name
             if target.is_symlink() or (target.exists() and not target.is_file()):
                 raise RuntimeError(f"refusing non-regular target: {target}")
             if target.exists() and digest(target) == expected[name]:
                 continue
+            changed = True
             backup.mkdir(mode=0o700, exist_ok=True)
             if target.exists():
                 shutil.copy2(target, backup / name)
@@ -111,7 +113,10 @@ def main() -> None:
             print(f"{target}: {expected[name]}")
         if backup.exists():
             print(f"backup: {backup}")
-        restart_carl(previous)
+        if changed:
+            restart_carl(previous)
+        else:
+            print("Build already installed; interactive Carl left running")
     finally:
         shutil.rmtree(build)
 

@@ -4,4 +4,12 @@ The owner authorized replacing the running interactive Carl whenever a new build
 
 This release's activation command is `python3 docs/tasks/carl-v051-install.py` from the Carl repository as `quartermeat`. The script is idempotent for an already installed build. It reads process environment only to relaunch the terminal and never prints it. The old session's chat history is not transferred to the new process. The install and restart results are recorded in the final handoff update.
 
-The same build, backup, verify, and restart sequence is the default for future Carl releases. Do not leave a running interactive Carl on an older binary after installing a new one. If a restart fails, report it and restore or relaunch from the verified binary rather than claiming the update is active.
+The same build, backup, verify, and restart sequence is the default for future Carl releases. Restart only when the installed build changes. Do not leave a running interactive Carl on an older binary after installing a new one. If a restart fails, report it and restore or relaunch from the verified binary rather than claiming the update is active.
+
+## Activation result
+
+- v0.51.0 installed from tagged commit `475a488`; both installed binaries matched SHA-256 `32897a23ace8eb5faf4f310127bd036f18469e8db9d07f7bd1b28808188ad979`.
+- Previous binaries were backed up privately under `~/.local/state/agent-bridge/carl-v0.51.0-backup-20261201T011242Z`.
+- The script terminated interactive Carl PID 3764855 and launched PID 3859510 in a new terminal with `--model gpt-oss:20b --yes --write` and working directory `/home/quartermeat`.
+- `agent-bridge snapshot` showed the new session ready on `gpt-oss:20b`; the StarRupture process remained running. No Ollama or game restart occurred.
+- After activation, the script was tightened so running it again for an unchanged build preserves the session. That script-only adjustment is part of the v0.51.1 follow-up.
