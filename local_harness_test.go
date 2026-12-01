@@ -989,8 +989,60 @@ func TestHarnessHostAccessConfirmAndAudit(t *testing.T) {
 	if err := json.Unmarshal(lines[2], &entry); err != nil {
 		t.Fatal(err)
 	}
-	if entry["tool"] != "write_file" || entry["preceding_tool_result_source"] != "run_command" || entry["epm_violation"] != true {
+	if entry["tool"] != "write_file" || entry["preceding_tool_result_source"] != "run_command" || entry["epm_direct_tool_use"] != true || entry["outcome"] != "ok" {
 		t.Fatal(entry)
+	}
+	if _, legacy := entry["epm_violation"]; legacy {
+		t.Fatal("legacy violation label remains", entry)
+	}
+	if args, ok := entry["arguments"].(map[string]any); !ok || args["path"] != target || args["content"] != "abc" {
+		t.Fatal("audit arguments changed", entry)
+	}
+	for i, line := range lines {
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatal(err)
+		}
+		wantDirect := i == 0 || i == 1 || i == 2 || i == 7 || i == 8 || i == 9 || i == 10
+		if entry["epm_direct_tool_use"] != wantDirect {
+			t.Fatalf("audit line %d direct use: %v", i, entry)
+		}
+		if _, legacy := entry["epm_violation"]; legacy {
+			t.Fatalf("audit line %d has legacy label: %v", i, entry)
+		}
+	}
+}
+
+func TestHarnessEPMDelegationChoicePrompt(t *testing.T) {
+	for _, want := range []string{
+		"Follow the home AGENTS.md rules",
+		"implement and verify it directly",
+		"set up, communicate with, wait for, and review a supervised coding worker",
+		"isolation or scope favors a worker",
+		"Respect task scope and user authorization",
+		"run appropriate checks, and review the result either way",
+		"Direct work does not change your EPM role",
+		"Never bypass launch approvals",
+		"installing dependencies needed for tasks, including system-wide packages",
+		"request_admin_command with one exact command without sudo",
+		"never call sudo through run_command",
+	} {
+		if !strings.Contains(harnessSystem, want) {
+			t.Errorf("EPM system missing %q", want)
+		}
+	}
+	for _, stale := range []string{"EPMs delegate all code", "Project code still goes to a supervised coding worker"} {
+		if strings.Contains(harnessSystem, stale) {
+			t.Errorf("EPM system retains %q", stale)
+		}
+	}
+}
+
+func TestHarnessRunCommandRejectsDirectSudo(t *testing.T) {
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
+	s := harnessSession{Cwd: t.TempDir(), Role: "epm", Interactive: true, Yes: true, Write: true}
+	got := harnessTestCall(&s, context.Background(), "run_command", map[string]string{"command": "sudo apt-get update"})
+	if got != "error: use request_admin_command for privileged commands; omit sudo" {
+		t.Fatal(got)
 	}
 }
 

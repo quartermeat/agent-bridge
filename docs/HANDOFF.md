@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## Carl time-based delegation and dependencies (2026-11-30)
+
+The owner replaced the absolute EPM no-code rule with a time-based choice: Carl may implement directly when that plus verification is faster than worker setup, communication, wait, and review. The home guide and its repo-attention copy record the rule. Carl's prompt follows it; new audit entries use neutral `epm_direct_tool_use` instead of labeling permitted direct work a violation. The owner also authorized Carl to install needed system-wide dependencies. Interactive privileged installs go through `request_admin_command` without a `sudo` prefix and still need exact terminal approval; ordinary `run_command` rejects direct `sudo`. Python virtual environments are optional. See `docs/CARL-DEPENDENCIES.md` and the task reports in `docs/tasks/`. The currently running Carl process needs a relaunch to load the new prompt and binary.
+
 ## Steinberger watchdog recovery (2026-11-30)
 
 The watchdog alert was caused by `repo-attention.service`, not Carl. The scanner first failed on a root-owned mode-600 Carl task report; its tracked 0644 permissions and user ownership were restored. A full scan then hit the old 160 MiB/10% CPU/120-second service limits. Repo-attention v0.3.3 raised bounded user-service limits to 2 GiB, one CPU, and five minutes. The scan completed 215 repositories in about four seconds, with 1.23 GiB peak memory and no swap; `repo-attention --watchdog` exited zero. See `docs/tasks/steinberger-scanner-timeout-report-2026-11-30.md`. Carl, Ollama, and StarRupture were not restarted.
