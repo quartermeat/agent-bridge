@@ -2,12 +2,53 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestSupervisorDirectProtonCommand(t *testing.T) {
+	apps := filepath.Join(t.TempDir(), "steamapps")
+	cmd, err := supervisorLaunchCommand("direct-proton", ":2", apps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(apps, "common", "Proton - Experimental", "proton"), "run", filepath.Join(apps, "common", "StarRupture", "StarRupture", "Binaries", "Win64", "StarRuptureGameSteam-Win64-Shipping.exe")}
+	if len(cmd.Args) != len(want) || cmd.Args[0] != want[0] || cmd.Args[1] != want[1] || cmd.Args[2] != want[2] {
+		t.Fatalf("args=%q", cmd.Args)
+	}
+	env := map[string]string{}
+	for _, item := range cmd.Env {
+		parts := strings.SplitN(item, "=", 2)
+		if len(parts) == 2 {
+			env[parts[0]] = parts[1]
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{"DISPLAY": ":2", "STEAM_COMPAT_DATA_PATH": filepath.Join(apps, "compatdata", "1631270"), "STEAM_COMPAT_CLIENT_INSTALL_PATH": filepath.Join(home, ".steam", "debian-installation"), "SteamAppId": "1631270", "SteamGameId": "1631270", "WINEDLLOVERRIDES": "dwmapi=n,b"} {
+		if env[key] != value {
+			t.Errorf("%s=%q, want %q", key, env[key], value)
+		}
+	}
+}
+
+func TestSupervisorDisplayBackoff(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	launches := 0
+	s := &supervisor{mailbox: t.TempDir(), stateDir: t.TempDir(), notes: filepath.Join(t.TempDir(), "notes"), procDir: t.TempDir(), now: func() time.Time { return now }, launch: func() error { launches++; return nil }, displayReady: func() error { return errors.New("offline") }, logf: func(string, ...any) {}}
+	if err := s.tick(); err != nil {
+		t.Fatal(err)
+	}
+	if launches != 0 || s.failures != 1 || s.nextLaunch.Sub(now) != 30*time.Second {
+		t.Fatalf("launches=%d failures=%d retry=%v", launches, s.failures, s.nextLaunch)
+	}
+}
 
 func TestSupervisorProcessAndHeartbeat(t *testing.T) {
 	proc := t.TempDir()

@@ -66,6 +66,45 @@ func realCaptainCommand(ctx context.Context, input []byte, name string, args ...
 	return cmd.Output()
 }
 
+// captainDisplayRunner binds every X command, including screenshot capture, to
+// one display. The inherited DISPLAY is removed so it cannot override the target.
+func captainDisplayRunner(display string) captainCommandRunner {
+	return func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, name, args...)
+		if input != nil {
+			cmd.Stdin = strings.NewReader(string(input))
+		}
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, item := range os.Environ() {
+			if !strings.HasPrefix(item, "DISPLAY=") {
+				env = append(env, item)
+			}
+		}
+		cmd.Env = append(env, "DISPLAY="+display)
+		return cmd.Output()
+	}
+}
+
+func captainInputDisplay(display string, allowUser bool) (captainCommandRunner, error) {
+	if display == "" {
+		return realCaptainCommand, nil
+	}
+	base := strings.Split(display, ".")[0]
+	if !strings.HasPrefix(base, ":") || len(base) < 2 || strings.ContainsAny(display, "/\r\n\x00") {
+		return nil, errors.New("refusing OS input on the user's display")
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(base, ":")); err != nil {
+		return nil, errors.New("refusing OS input on the user's display")
+	}
+	if !allowUser {
+		inherited := strings.Split(os.Getenv("DISPLAY"), ".")[0]
+		if base == ":0" || base == inherited {
+			return nil, errors.New("refusing OS input on the user's display")
+		}
+	}
+	return captainDisplayRunner(display), nil
+}
+
 func captainMCPCommand(args []string) error {
 	f := flag.NewFlagSet("captain-mcp", flag.ContinueOnError)
 	mailbox := f.String("mailbox", "", "Game mailbox directory")

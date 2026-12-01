@@ -6,6 +6,7 @@ After=graphical-session.target
 Type=simple
 WorkingDirectory=%h
 ExecStart=%h/.local/bin/agent-bridge game-supervisor
+# Private display example: ExecStart=%h/.local/bin/agent-bridge game-supervisor --display :2 --launch direct-proton
 PassEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 Restart=always
 RestartSec=10s

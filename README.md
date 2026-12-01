@@ -87,6 +87,12 @@ The optional user daemon is `packaging/agent-bridge-voice.service`. Install it u
 
 ## Always-on StarRupture
 
+### Private display :2
+
+Run the game on a separate GPU-backed Xorg display before enabling these options. The supervisor accepts `--display :2 --launch direct-proton` and checks that the display is ready before each launch. `--steamapps DIR` overrides the default `~/.steam/debian-installation/steamapps`; direct Proton sets the game compatibility environment. The default `--launch steam` retains the existing Steam URL launch.
+
+Pass `--input-display :2` to `explorer`, `explorer-mcp`, and `crewmate --angel` (or `crewmate-mcp`). This binds their X window lookup, screenshots, and OS key/mouse commands to :2. The explorer uses its legacy key and click actions on this display while game-mod movement and hotbar tools remain available. The option refuses the inherited display and :0 unless `--allow-user-display` is explicitly set. `--os-input` alone retains its existing behavior. The packaged units show commented example command lines; update your installed units for this configuration.
+
 `agent-bridge game-supervisor` checks the StarRupture process and Crewmate mod heartbeat. If the game is absent, it writes `autostart.flag` to the mod mailbox and launches `steam steam://rungameid/1631270`, then waits up to five minutes for a heartbeat. Repeated failures back off to 30 minutes. It never sends OS keyboard or mouse input or raises a window. The mod handles Continue and character selection in-game. `agent-bridge game-supervisor status` prints `<state>/game-supervisor/status.json`.
 
 Install the three user units after installing `agent-bridge` at `~/.local/bin/agent-bridge`:

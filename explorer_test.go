@@ -15,6 +15,44 @@ import (
 	"time"
 )
 
+func TestPrivateDisplayRunnerAndRefusal(t *testing.T) {
+	t.Setenv("DISPLAY", ":0.0")
+	for _, display := range []string{":0", ":0.0", "", ":broken"} {
+		if display == "" {
+			if _, err := explorerArgs([]string{"--input-display="}); err == nil || err.Error() != "refusing OS input on the user's display" {
+				t.Fatalf("empty display: %v", err)
+			}
+			continue
+		}
+		if _, err := captainInputDisplay(display, false); err == nil || err.Error() != "refusing OS input on the user's display" {
+			t.Fatalf("display %q: %v", display, err)
+		}
+	}
+	t.Setenv("DISPLAY", ":2.0")
+	if _, err := captainInputDisplay(":2", false); err == nil {
+		t.Fatal("inherited display accepted")
+	}
+	t.Setenv("DISPLAY", ":0")
+	dir := t.TempDir()
+	for _, name := range []string{"xdotool", "import", "convert", "xwininfo"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s' \"$DISPLAY\"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner, err := captainInputDisplay(":2", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"xdotool", "import", "convert", "xwininfo"} {
+		got, err := runner(context.Background(), nil, name)
+		if err != nil || string(got) != ":2" {
+			t.Fatalf("%s: %q, %v", name, got, err)
+		}
+	}
+}
+
 // explorerGame is a fake game behind the mailbox. Like the mod, it reports
 // player_state and nearby locations in centimetres and action results in metres.
 type explorerGame struct {

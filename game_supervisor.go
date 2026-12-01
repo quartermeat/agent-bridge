@@ -37,6 +37,8 @@ type supervisor struct {
 	killHung                          bool
 	now                               func() time.Time
 	launch                            func() error
+	displayReady                      func() error
+	launchMode                        string
 	logf                              func(string, ...any)
 	status                            supervisorStatus
 	lastHeartbeat                     time.Time
@@ -57,11 +59,24 @@ func gameSupervisorCommand(args []string) error {
 	stateDir := f.String("state-dir", "", "Bridge state directory")
 	notes := f.String("notes", "", "Shared Captain notes file")
 	killHung := f.Bool("kill-hung", false, "Terminate a hung game process before relaunching")
+	display := f.String("display", "", "X display for the game (for example :2)")
+	launchMode := f.String("launch", "steam", "Launch method: steam or direct-proton")
+	steamapps := f.String("steamapps", "", "Steam apps directory for direct Proton launch")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
 		return errors.New("usage: agent-bridge game-supervisor [status] [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--kill-hung]")
+	}
+	if *launchMode != "steam" && *launchMode != "direct-proton" {
+		return errors.New("invalid game launch method")
+	}
+	if *steamapps == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		*steamapps = filepath.Join(home, ".steam", "debian-installation", "steamapps")
 	}
 	var err error
 	if *mailbox == "" {
@@ -91,9 +106,15 @@ func gameSupervisorCommand(args []string) error {
 		_, err = os.Stdout.Write(b)
 		return err
 	}
-	s := &supervisor{mailbox: *mailbox, stateDir: *stateDir, notes: *notes, procDir: "/proc", killHung: *killHung, now: time.Now, logf: log.Printf}
+	s := &supervisor{mailbox: *mailbox, stateDir: *stateDir, notes: *notes, procDir: "/proc", killHung: *killHung, now: time.Now, logf: log.Printf, launchMode: *launchMode}
+	if *display != "" {
+		s.displayReady = func() error { return supervisorDisplayReady(*display) }
+	}
 	s.launch = func() error {
-		cmd := exec.Command("steam", "steam://rungameid/1631270")
+		cmd, err := supervisorLaunchCommand(*launchMode, *display, *steamapps)
+		if err != nil {
+			return err
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
 			return err
@@ -172,6 +193,14 @@ func (s *supervisor) tick() error {
 		}
 	}
 	if pid == 0 && !paused && s.launchDeadline.IsZero() && !now.Before(s.nextLaunch) {
+		if s.displayReady != nil {
+			if err := s.displayReady(); err != nil {
+				s.failures++
+				s.nextLaunch = now.Add(supervisorBackoff(s.failures))
+				s.logf("game supervisor display unavailable: %v; retry after %s", err, s.nextLaunch.Format(time.RFC3339))
+				return s.writeStatus()
+			}
+		}
 		if err := os.MkdirAll(s.mailbox, 0700); err != nil {
 			return err
 		}
@@ -189,7 +218,7 @@ func (s *supervisor) tick() error {
 			s.status.LastLaunch = now.Format(time.RFC3339)
 			s.status.LaunchesToday++
 			s.launchDeadline = now.Add(supervisorLaunchTimeout)
-			s.logf("game supervisor: launched StarRupture via Steam")
+			s.logf("game supervisor: launched StarRupture via %s", s.launchMode)
 		}
 	}
 	s.status.Running = pid != 0
@@ -199,6 +228,59 @@ func (s *supervisor) tick() error {
 		s.status.HeartbeatAgeS = int64(age.Seconds())
 	}
 	return s.writeStatus()
+}
+
+func supervisorDisplayReady(display string) error {
+	if display == "" {
+		return nil
+	}
+	if strings.ContainsAny(display, "/\x00\r\n") || !strings.HasPrefix(display, ":") {
+		return errors.New("invalid X display")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "xdpyinfo", "-display", display)
+	if err := cmd.Run(); err == nil {
+		return nil
+	}
+	num := strings.TrimPrefix(strings.Split(display, ".")[0], ":")
+	if num != "" && supervisorExists(filepath.Join("/tmp/.X11-unix", "X"+num)) {
+		return nil
+	}
+	return fmt.Errorf("X display %s is not ready", display)
+}
+
+func supervisorLaunchCommand(mode, display, steamapps string) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
+	switch mode {
+	case "steam":
+		cmd = exec.Command("steam", "steam://rungameid/1631270")
+	case "direct-proton":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		client := filepath.Join(home, ".steam", "debian-installation")
+		game := filepath.Join(steamapps, "common", "StarRupture", "StarRupture", "Binaries", "Win64", "StarRuptureGameSteam-Win64-Shipping.exe")
+		cmd = exec.Command(filepath.Join(steamapps, "common", "Proton - Experimental", "proton"), "run", game)
+		cmd.Env = append(os.Environ(), "STEAM_COMPAT_DATA_PATH="+filepath.Join(steamapps, "compatdata", "1631270"), "STEAM_COMPAT_CLIENT_INSTALL_PATH="+client, "SteamAppId=1631270", "SteamGameId=1631270", "WINEDLLOVERRIDES=dwmapi=n,b")
+	default:
+		return nil, errors.New("invalid game launch method")
+	}
+	if display != "" {
+		env := cmd.Env
+		if env == nil {
+			env = os.Environ()
+		}
+		filtered := make([]string, 0, len(env)+1)
+		for _, item := range env {
+			if !strings.HasPrefix(item, "DISPLAY=") {
+				filtered = append(filtered, item)
+			}
+		}
+		cmd.Env = append(filtered, "DISPLAY="+display)
+	}
+	return cmd, nil
 }
 
 func (s *supervisor) statusLaunchTime() time.Time {

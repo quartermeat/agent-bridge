@@ -28,8 +28,19 @@ func explorerMCPCommand(args []string) error {
 	state := f.String("state-dir", "", "Bridge state directory")
 	mailbox := f.String("mailbox", "", "Game mailbox directory")
 	osInput := f.Bool("os-input", false, "Allow legacy OS keyboard and mouse input")
+	inputDisplay := f.String("input-display", "", "Private X display for OS input and screenshots")
+	allowUserDisplay := f.Bool("allow-user-display", false, "Allow OS input on the inherited display")
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	var emptyDisplay bool
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "input-display" && *inputDisplay == "" {
+			emptyDisplay = true
+		}
+	})
+	if emptyDisplay && !*allowUserDisplay {
+		return errors.New("refusing OS input on the user's display")
 	}
 	if f.NArg() != 0 {
 		return errors.New("usage: agent-bridge explorer-mcp [--state-dir DIR] [--mailbox DIR]")
@@ -47,10 +58,17 @@ func explorerMCPCommand(args []string) error {
 			return err
 		}
 	}
-	return serveExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *state, *osInput)
+	runner, err := captainInputDisplay(*inputDisplay, *allowUserDisplay)
+	if err != nil {
+		return err
+	}
+	return serveExplorerMCPWithRunner(context.Background(), os.Stdin, os.Stdout, *mailbox, *state, *osInput || *inputDisplay != "", runner)
 }
 func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox, state string, osInput ...bool) error {
 	allowOS := len(osInput) > 0 && osInput[0]
+	return serveExplorerMCPWithRunner(ctx, in, out, mailbox, state, allowOS, realCaptainCommand)
+}
+func serveExplorerMCPWithRunner(ctx context.Context, in io.Reader, out io.Writer, mailbox, state string, allowOS bool, runner captainCommandRunner) error {
 	tools := make([]crewmateTool, 0, len(captainTools)+len(explorerOperatorTools))
 	for _, tool := range captainTools {
 		if tool.Name != "ask_crewmate" && tool.Name != "note" && (allowOS || !captainRawInputName(tool.Name)) {
@@ -80,9 +98,12 @@ func serveExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox,
 			return inputGuardedAction(ctx, mailbox, func(ctx context.Context) map[string]any { return crewmateCallGame(ctx, mailbox, name, raw) })
 		}
 		if name == "screenshot" && !allowOS {
-			return captainCall(ctx, mailbox, defaultCaptainNotes(state), explorerReadOnlyCommand, frame, name, raw)
+			readOnly := func(ctx context.Context, input []byte, name string, args ...string) ([]byte, error) {
+				return explorerReadOnlyCommandWithRunner(ctx, runner, input, name, args...)
+			}
+			return captainCall(ctx, mailbox, defaultCaptainNotes(state), readOnly, frame, name, raw)
 		}
-		return captainCall(ctx, mailbox, defaultCaptainNotes(state), realCaptainCommand, frame, name, raw)
+		return captainCall(ctx, mailbox, defaultCaptainNotes(state), runner, frame, name, raw)
 	})
 }
 

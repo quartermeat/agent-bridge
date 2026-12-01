@@ -71,6 +71,8 @@ type explorerConfig struct {
 	Minutes                                            float64
 	HarvestSeconds                                     int
 	OSInput                                            bool
+	InputDisplay                                       string
+	AllowUserDisplay                                   bool
 	Home                                               *explorerPoint
 }
 
@@ -160,14 +162,31 @@ func explorerArgs(args []string) (explorerConfig, error) {
 	f.StringVar(&cfg.FoodItems, "food-items", "Food,Bar,Chew,Fluid,Gel,Polifruit,Hydrobulb", "Comma-separated consumable name matches")
 	f.IntVar(&cfg.HarvestSeconds, "harvest-seconds", 30, "Longest ore harvest in seconds (0 disables)")
 	f.BoolVar(&cfg.OSInput, "os-input", false, "Allow legacy OS keyboard and mouse input")
+	f.StringVar(&cfg.InputDisplay, "input-display", "", "Private X display for OS input and screenshots")
+	f.BoolVar(&cfg.AllowUserDisplay, "allow-user-display", false, "Allow OS input on the inherited display")
 	home := f.String("home", "", "Grid origin x,y in metres (default: starting position)")
 	if err := f.Parse(args); err != nil {
 		return cfg, err
+	}
+	var displayErr error
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "input-display" && cfg.InputDisplay == "" && !cfg.AllowUserDisplay {
+			displayErr = errors.New("refusing OS input on the user's display")
+		}
+	})
+	if displayErr != nil {
+		return cfg, displayErr
 	}
 	if f.NArg() != 0 || !finite(cfg.CellM) || !finite(cfg.RadiusM) || !finite(cfg.Minutes) ||
 		cfg.CellM <= 0 || cfg.RadiusM < cfg.CellM || cfg.RadiusM > 10000 || cfg.RadiusM/cfg.CellM > 200 ||
 		cfg.Minutes < 0 || (cfg.Mode != "autonomous" && cfg.Mode != "manual") || cfg.HarvestSeconds < 0 || cfg.HarvestSeconds > 300 {
 		return cfg, errors.New("invalid explorer arguments")
+	}
+	if cfg.InputDisplay != "" {
+		if _, err := captainInputDisplay(cfg.InputDisplay, cfg.AllowUserDisplay); err != nil {
+			return cfg, err
+		}
+		cfg.OSInput = true
 	}
 	if _, ok := captainKey(cfg.FoodKey); !ok {
 		return cfg, errors.New("invalid food key")
@@ -273,8 +292,12 @@ func newExplorer(cfg explorerConfig, logf func(string, ...any)) *explorer {
 		return mailboxCallGame(ctx, cfg.Mailbox, name, args, timeout)
 	}
 	frame := &captainFrame{}
+	runner, _ := captainInputDisplay(cfg.InputDisplay, cfg.AllowUserDisplay)
+	if runner == nil {
+		runner = realCaptainCommand
+	}
 	e.input = func(ctx context.Context, name string, args map[string]any) error {
-		return captainInput(ctx, realCaptainCommand, frame, name, args)
+		return captainInput(ctx, runner, frame, name, args)
 	}
 	e.control.mode = cfg.Mode
 	if e.control.mode == "" {

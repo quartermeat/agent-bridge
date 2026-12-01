@@ -89,6 +89,12 @@ func crewmateMCPTools(angel bool, osInput ...bool) []crewmateTool {
 		tools = append(tools, inGameInputTools...)
 		if len(osInput) > 0 && osInput[0] {
 			tools = append(tools, captainRawInputTools()...)
+			for _, tool := range captainTools {
+				if tool.Name == "screenshot" {
+					tools = append(tools, tool)
+					break
+				}
+			}
 		}
 	}
 	return tools
@@ -102,8 +108,19 @@ func crewmateMCPCommand(args []string) error {
 	angel := f.Bool("angel", false, "Enable explorer operator tools")
 	watch := f.Bool("watch", false, "Enable the watch turn's actions-needed note tool")
 	osInput := f.Bool("os-input", false, "Allow legacy OS keyboard and mouse input")
+	inputDisplay := f.String("input-display", "", "Private X display for OS input and screenshots")
+	allowUserDisplay := f.Bool("allow-user-display", false, "Allow OS input on the inherited display")
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	var emptyDisplay bool
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "input-display" && *inputDisplay == "" {
+			emptyDisplay = true
+		}
+	})
+	if emptyDisplay && !*allowUserDisplay {
+		return errors.New("refusing OS input on the user's display")
 	}
 	if f.NArg() != 0 || *mailbox == "" {
 		return errors.New("usage: agent-bridge crewmate-mcp --mailbox DIR [--notes PATH]")
@@ -125,7 +142,11 @@ func crewmateMCPCommand(args []string) error {
 			return err
 		}
 	}
-	return serveCrewmateExplorerMCP(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, *stateDir, *angel, *watch, *osInput)
+	runner, err := captainInputDisplay(*inputDisplay, *allowUserDisplay)
+	if err != nil {
+		return err
+	}
+	return serveCrewmateExplorerMCPWithRunner(context.Background(), os.Stdin, os.Stdout, *mailbox, *notes, *stateDir, *angel, *watch, *osInput || *inputDisplay != "", runner)
 }
 
 func serveCrewmateMCP(ctx context.Context, in io.Reader, out io.Writer, mailbox string, notesPath ...string) error {
@@ -152,10 +173,15 @@ func serveCrewmateExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, 
 	if len(flags) > 1 {
 		osInput = flags[1]
 	}
+	return serveCrewmateExplorerMCPWithRunner(ctx, in, out, mailbox, notes, stateDir, angel, watch, osInput, realCaptainCommand)
+}
+func serveCrewmateExplorerMCPWithRunner(ctx context.Context, in io.Reader, out io.Writer, mailbox, notes, stateDir string, angel, watch, osInput bool, runner captainCommandRunner) error {
 	tools := crewmateMCPTools(angel, osInput)
 	if watch {
 		tools = append(tools, crewmateWatchNoteTool)
 	}
+	frame := &captainFrame{}
+	var frameMu sync.Mutex
 	return serveMailboxMCP(ctx, in, out, mailbox, "crewmate", tools, func(ctx context.Context, name string, args json.RawMessage) map[string]any {
 		if name == crewmateWatchNoteTool.Name {
 			return crewmateWatchNoteCall(notes, args)
@@ -172,8 +198,10 @@ func serveCrewmateExplorerMCP(ctx context.Context, in io.Reader, out io.Writer, 
 		if name == "hotbar_assign" || name == "hotbar_use" || name == "input_action" || name == "ui_take_all" || name == "ui_close" {
 			return inputGuardedAction(ctx, mailbox, func(ctx context.Context) map[string]any { return crewmateCallGame(ctx, mailbox, name, args) })
 		}
-		if osInput && captainRawInputName(name) {
-			return captainCall(ctx, mailbox, notes, realCaptainCommand, &captainFrame{}, name, args)
+		if osInput && (captainRawInputName(name) || name == "screenshot") {
+			frameMu.Lock()
+			defer frameMu.Unlock()
+			return captainCall(ctx, mailbox, notes, runner, frame, name, args)
 		}
 		return crewmateCallGame(ctx, mailbox, name, args)
 	})
@@ -387,9 +415,20 @@ func crewmateAngelCommand(args []string) error {
 	angel := f.Bool("angel", false, "Enable explorer operator tools")
 	watch := f.Bool("watch", false, "Watch the explorer and start turns on triggers")
 	osInput := f.Bool("os-input", false, "Allow legacy OS keyboard and mouse input")
+	inputDisplay := f.String("input-display", "", "Private X display for OS input and screenshots")
+	allowUserDisplay := f.Bool("allow-user-display", false, "Allow OS input on the inherited display")
 	watchEvery := f.Duration("watch-every", crewmateWatchEvery, "Shortest time between watch turns")
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	var emptyDisplay bool
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "input-display" && *inputDisplay == "" {
+			emptyDisplay = true
+		}
+	})
+	if emptyDisplay && !*allowUserDisplay {
+		return errors.New("refusing OS input on the user's display")
 	}
 	if f.NArg() != 0 || !*angel || *watchEvery <= 0 {
 		return errors.New("usage: agent-bridge crewmate --angel [--mailbox DIR] [--state-dir DIR] [--notes PATH] [--watch [--watch-every 5m]]")
@@ -417,9 +456,16 @@ func crewmateAngelCommand(args []string) error {
 			return err
 		}
 	}
-	return runAngelCrewmate(context.Background(), *mailbox, *state, *notes, watcher, *osInput)
+	if _, err := captainInputDisplay(*inputDisplay, *allowUserDisplay); err != nil {
+		return err
+	}
+	return runAngelCrewmateWithDisplay(context.Background(), *mailbox, *state, *notes, watcher, *osInput || *inputDisplay != "", *inputDisplay, *allowUserDisplay)
 }
 func newAngelCrewmateClaude(mailbox, state, notes string, osInput ...bool) (*voiceClaude, error) {
+	allow := len(osInput) > 0 && osInput[0]
+	return newAngelCrewmateClaudeWithDisplay(mailbox, state, notes, allow, "", false)
+}
+func newAngelCrewmateClaudeWithDisplay(mailbox, state, notes string, osInput bool, display string, allowUser bool) (*voiceClaude, error) {
 	c, err := newCrewmateClaude(mailbox, state, notes)
 	if err != nil {
 		return nil, err
@@ -429,8 +475,14 @@ func newAngelCrewmateClaude(mailbox, state, notes string, osInput ...bool) (*voi
 		return nil, err
 	}
 	mcpArgs := []string{"crewmate-mcp", "--mailbox", mailbox, "--notes", notes, "--state-dir", state, "--angel"}
-	if len(osInput) > 0 && osInput[0] {
+	if osInput {
 		mcpArgs = append(mcpArgs, "--os-input")
+	}
+	if display != "" {
+		mcpArgs = append(mcpArgs, "--input-display", display)
+	}
+	if allowUser {
+		mcpArgs = append(mcpArgs, "--allow-user-display")
 	}
 	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"crewmate": map[string]any{"type": "stdio", "command": self, "args": mcpArgs}}})
 	for i, arg := range c.commandArgs {
@@ -444,11 +496,15 @@ func newAngelCrewmateClaude(mailbox, state, notes string, osInput ...bool) (*voi
 	return c, nil
 }
 func runAngelCrewmate(ctx context.Context, mailbox, state, notes string, watcher *crewmateWatcher, osInput ...bool) error {
-	claude, err := newAngelCrewmateClaude(mailbox, state, notes, osInput...)
+	allow := len(osInput) > 0 && osInput[0]
+	return runAngelCrewmateWithDisplay(ctx, mailbox, state, notes, watcher, allow, "", false)
+}
+func runAngelCrewmateWithDisplay(ctx context.Context, mailbox, state, notes string, watcher *crewmateWatcher, osInput bool, display string, allowUser bool) error {
+	claude, err := newAngelCrewmateClaudeWithDisplay(mailbox, state, notes, osInput, display, allowUser)
 	if err != nil {
 		return err
 	}
-	captainClaude, err := newAngelCrewmateClaude(mailbox, state, notes)
+	captainClaude, err := newAngelCrewmateClaudeWithDisplay(mailbox, state, notes, false, display, allowUser)
 	if err != nil {
 		return err
 	}
