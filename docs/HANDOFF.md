@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## Steinberger watchdog recovery (2026-11-30)
+
+The watchdog alert was caused by `repo-attention.service`, not Carl. The scanner first failed on a root-owned mode-600 Carl task report; its tracked 0644 permissions and user ownership were restored. A full scan then hit the old 160 MiB/10% CPU/120-second service limits. Repo-attention v0.3.3 raised bounded user-service limits to 2 GiB, one CPU, and five minutes. The scan completed 215 repositories in about four seconds, with 1.23 GiB peak memory and no swap; `repo-attention --watchdog` exited zero. See `docs/tasks/steinberger-scanner-timeout-report-2026-11-30.md`. Carl, Ollama, and StarRupture were not restarted.
+
 ## v0.49.0 Carl context and hourly timing (2026-11-30)
 
 Reviewed follow-ups reduce Carl's default context request to 32,768 tokens, add bounded `--context-limit N` and interactive `/context N|auto`, and add optional `accuracy` to schedule v1. Carl's hourly schedule requests `accuracy: 1s`; existing schedules retain their prior behavior. The earlier Carl coder attempt on this feature failed with malformed Ollama tool-call JSON after 162,667 input/3,536 output tokens; its partial one-line edit was preserved and a Codex worker completed the patch. The combined host suite and vet passed. Both v0.49.0 binaries were installed with verified hashes and private backups; the approved hourly timer is enabled with `AccuracyUSec=1s` and the next trigger at 20:00 EST. A manual check returned `ok`; running Carl, Ollama, and game processes were preserved. The interactive Carl process will pick up the new context default when next relaunched. See `docs/tasks/carl-context-cap-fallback-report-2026-11-30.md`, `docs/tasks/carl-hourly-accuracy-report-2026-11-30.md`, and `docs/tasks/carl-v049-host-report-2026-11-30.md`.

@@ -1,0 +1,7 @@
+task: v1
+goal: Prepare 0.50.1 patch version for Steinberger recovery docs
+owns: [VERSION]
+avoid: [docs, '*.go', packaging]
+checks: [git diff --check, cat VERSION]
+complexity: quick
+detail: /home/quartermeat/work/agent-bridge/docs/tasks/steinberger-doc-version-2026-11-30.md
