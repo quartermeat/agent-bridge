@@ -69,7 +69,7 @@ If a provider stops without an explicit limit error, the bridge cannot verify wh
 
 ## Schedules
 
-A `schedule: v1` YAML file describes one fixed-time job. The ID uses lowercase kebab case; `command` is an argv list whose executable has an absolute path. `cwd` is absolute, `on_calendar` is a systemd `OnCalendar` expression, and `timeout` is a Go duration. Scripts run without a model call.
+A `schedule: v1` YAML file describes one fixed-time job. The ID uses lowercase kebab case; `command` is an argv list whose executable has an absolute path. `cwd` is absolute, `on_calendar` is a systemd `OnCalendar` expression, and `timeout` is a Go duration. Optional `accuracy` is a positive Go duration written as the timer's `AccuracySec`; omission leaves systemd's default accuracy unchanged. A narrow accuracy reduces timer coalescing, but system load can still delay the start. Scripts run without a model call.
 
 ```yaml
 schedule: v1

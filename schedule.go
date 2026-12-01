@@ -22,6 +22,7 @@ type scheduleEntry struct {
 	Command     []string `json:"command"`
 	Cwd         string   `json:"cwd"`
 	OnCalendar  string   `json:"on_calendar"`
+	Accuracy    string   `json:"accuracy,omitempty"`
 	Timeout     string   `json:"timeout"`
 	Description string   `json:"description"`
 }
@@ -191,6 +192,8 @@ func parseScheduleYAML(data []byte) (scheduleEntry, error) {
 			s.Cwd = value
 		case "on_calendar":
 			s.OnCalendar = value
+		case "accuracy":
+			s.Accuracy = value
 		case "timeout":
 			s.Timeout = value
 		case "description":
@@ -205,6 +208,12 @@ func parseScheduleYAML(data []byte) (scheduleEntry, error) {
 	d, e := time.ParseDuration(s.Timeout)
 	if e != nil || d <= 0 {
 		return s, errors.New("invalid timeout")
+	}
+	if seen["accuracy"] {
+		d, e := time.ParseDuration(s.Accuracy)
+		if e != nil || d <= 0 {
+			return s, errors.New("invalid accuracy")
+		}
 	}
 	for _, v := range append(append([]string{}, s.Command...), s.Cwd, s.OnCalendar, s.Description) {
 		if v == "" || strings.ContainsAny(v, "\x00\r\n") {
@@ -266,7 +275,11 @@ func scheduleUnits(s scheduleEntry) (string, string, error) {
 	}
 	name := "agent-bridge-schedule-" + s.ID
 	service := fmt.Sprintf("[Unit]\nDescription=Agent Bridge schedule %s\n[Service]\nType=oneshot\nExecStart=%s schedule run %s\n", s.ID, scheduleQuote(bin), scheduleQuote(s.ID))
-	timer := fmt.Sprintf("[Unit]\nDescription=Timer for Agent Bridge schedule %s\n[Timer]\nOnCalendar=%s\nPersistent=true\nUnit=%s.service\n[Install]\nWantedBy=timers.target\n", s.ID, s.OnCalendar, name)
+	timer := fmt.Sprintf("[Unit]\nDescription=Timer for Agent Bridge schedule %s\n[Timer]\nOnCalendar=%s\n", s.ID, s.OnCalendar)
+	if s.Accuracy != "" {
+		timer += "AccuracySec=" + s.Accuracy + "\n"
+	}
+	timer += fmt.Sprintf("Persistent=true\nUnit=%s.service\n[Install]\nWantedBy=timers.target\n", name)
 	return service, timer, nil
 }
 func scheduleResolve(action, id string) error {

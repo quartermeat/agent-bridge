@@ -1,0 +1,7 @@
+task: v1
+goal: Write a cited report on Carl v0.48.0 and its hourly check.
+owns: [docs/tasks/carl-gpt-coder-smoke-output-2026-11-30.md]
+avoid: [code edits, state-changing commands, spawning, admin actions, secrets]
+checks: [report content and report v2 format]
+complexity: quick
+detail: /home/quartermeat/work/agent-bridge/docs/tasks/carl-gpt-coder-smoke-2026-11-30.md

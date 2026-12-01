@@ -1,0 +1,7 @@
+task: v1
+goal: Prepare VERSION 0.49.0 for reviewed Carl features.
+owns: [VERSION, docs/tasks/carl-v049-version-report-2026-11-30.md]
+avoid: [other files, services, binaries, commits, tags]
+checks: [VERSION, git diff --check, git status --short]
+complexity: quick
+detail: /home/quartermeat/work/agent-bridge/docs/tasks/carl-v049-version-2026-11-30.md

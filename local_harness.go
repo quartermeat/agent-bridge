@@ -34,7 +34,9 @@ const (
 	harnessScanLimit    = 32 << 20
 	harnessEntryLimit   = 1000
 	harnessMatchLimit   = 20
-	harnessContextLimit = 65536
+	harnessContextLimit = 32768
+	harnessContextMin   = 1024
+	harnessContextMax   = 262144
 	harnessIterations   = 24
 	harnessHandoffLimit = 16 << 10
 )
@@ -79,6 +81,7 @@ type harnessSession struct {
 	AdminConfirm            func(context.Context, *os.File, string) bool // test seam
 	LastToolSource          string
 	ContextLimit            int
+	ContextOverride         int // zero selects the default; ContextLimit caches the model-aware result
 	PromptTokens            int64
 	SessionID               string
 	HandoffRoot             string // test override; empty uses the user's private context directory
@@ -2195,6 +2198,9 @@ func (s *harnessSession) modelContext(ctx context.Context, base string) int {
 		return s.ContextLimit
 	}
 	s.ContextLimit = harnessContextLimit
+	if s.ContextOverride > 0 {
+		s.ContextLimit = s.ContextOverride
+	}
 	showCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	request, _ := json.Marshal(map[string]string{"model": s.Model})
@@ -2222,6 +2228,28 @@ func (s *harnessSession) modelContext(ctx context.Context, base string) int {
 		}
 	}
 	return s.ContextLimit
+}
+
+func parseHarnessContextLimit(value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < harnessContextMin || n > harnessContextMax {
+		return 0, fmt.Errorf("context limit must be an integer from %d to %d", harnessContextMin, harnessContextMax)
+	}
+	return n, nil
+}
+
+func (s *harnessSession) setContext(value string) error {
+	if value == "auto" {
+		s.ContextOverride = 0
+	} else {
+		n, err := parseHarnessContextLimit(value)
+		if err != nil {
+			return err
+		}
+		s.ContextOverride = n
+	}
+	s.ContextLimit = 0
+	return nil
 }
 
 func harnessMessageTokens(messages []harnessMessage) int {
@@ -2539,6 +2567,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 	model := f.String("model", "", "Ollama model")
 	cwd := f.String("cwd", ".", "Working directory")
 	file := f.String("prompt-file", "", "One-shot prompt file")
+	contextLimit := f.String("context-limit", "", "Context cap in tokens (1024–262144; default 32768)")
 	_ = f.Bool("write", false, "Compatibility flag; interactive writes and commands require confirmation")
 	yes := f.Bool("yes", false, "Skip confirmations for this session")
 	f.Usage = func() {
@@ -2553,6 +2582,20 @@ func localHarnessCommandNamed(name string, args []string) error {
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	var override int
+	contextSpecified := false
+	f.Visit(func(option *flag.Flag) {
+		if option.Name == "context-limit" {
+			contextSpecified = true
+		}
+	})
+	if contextSpecified {
+		var err error
+		override, err = parseHarnessContextLimit(*contextLimit)
+		if err != nil {
+			return fmt.Errorf("--context-limit: %w", err)
+		}
 	}
 	abs, err := filepath.Abs(*cwd)
 	if err != nil {
@@ -2599,7 +2642,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 			}
 		}
 	}
-	s := harnessSession{Model: *model, Cwd: abs, Role: "epm", Write: true, Interactive: true, PromptFile: *file != "", Yes: *yes, Output: os.Stdout, Confirm: func(action string) bool {
+	s := harnessSession{Model: *model, Cwd: abs, Role: "epm", Write: true, Interactive: true, PromptFile: *file != "", Yes: *yes, ContextOverride: override, Output: os.Stdout, Confirm: func(action string) bool {
 		fmt.Fprintf(os.Stderr, "Allow %s? [y/N] ", action)
 		var response string
 		tty, err := os.OpenFile("/dev/tty", os.O_RDONLY, 0)
@@ -2701,6 +2744,17 @@ func localHarnessCommandNamed(name string, args []string) error {
 				}
 				fmt.Println(mark, m)
 			}
+			continue
+		}
+		if line == "/context" || strings.HasPrefix(line, "/context ") {
+			value := strings.TrimSpace(strings.TrimPrefix(line, "/context"))
+			if value != "" {
+				if err := s.setContext(value); err != nil {
+					fmt.Fprintln(os.Stderr, "Carl:", err)
+					continue
+				}
+			}
+			fmt.Printf("Carl: context cap %d tokens\n", s.modelContext(ctx, base))
 			continue
 		}
 		if strings.HasPrefix(line, "/model ") {

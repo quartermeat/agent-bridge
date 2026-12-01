@@ -219,6 +219,41 @@ func TestScheduleStrictYAML(t *testing.T) {
 	}
 }
 
+func TestScheduleAccuracy(t *testing.T) {
+	base := scheduleYAML("script", "/bin/true")
+	for _, tc := range []struct {
+		name, field, want string
+	}{
+		{"omitted", "", ""},
+		{"one second", "accuracy: 1s\n", "AccuracySec=1s\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := parseScheduleYAML([]byte(base + tc.field))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.field == "" && s.Accuracy != "" || tc.field != "" && s.Accuracy != "1s" {
+				t.Fatalf("accuracy: %q", s.Accuracy)
+			}
+			_, timer, err := scheduleUnits(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" && strings.Contains(timer, "AccuracySec=") || tc.want != "" && !strings.Contains(timer, tc.want) {
+				t.Fatalf("timer: %s", timer)
+			}
+		})
+	}
+	for _, value := range []string{"", "0", "0s", "-1s", "tomorrow"} {
+		t.Run("invalid "+value, func(t *testing.T) {
+			_, err := parseScheduleYAML([]byte(base + "accuracy: " + value + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "invalid accuracy") {
+				t.Fatalf("accuracy %q accepted: %v", value, err)
+			}
+		})
+	}
+}
+
 func TestScheduleFlowArgv(t *testing.T) {
 	body := strings.Replace(scheduleYAML("script", "/bin/true"), "command:\n  - /bin/true", `command: [/bin/echo, "hello, world", 'two words']`, 1)
 	s, err := parseScheduleYAML([]byte(body))

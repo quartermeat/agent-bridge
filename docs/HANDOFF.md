@@ -1,10 +1,18 @@
 # Agent bridge handoff
 
+## v0.49.0 Carl context and hourly timing (2026-11-30)
+
+Reviewed follow-ups reduce Carl's default context request to 32,768 tokens, add bounded `--context-limit N` and interactive `/context N|auto`, and add optional `accuracy` to schedule v1. Carl's hourly schedule requests `accuracy: 1s`; existing schedules retain their prior behavior. The earlier Carl coder attempt on this feature failed with malformed Ollama tool-call JSON after 162,667 input/3,536 output tokens; its partial one-line edit was preserved and a Codex worker completed the patch. Focused tests and vet passed; the combined host suite and v0.49.0 installation/activation are pending. See `docs/tasks/carl-context-cap-fallback-report-2026-11-30.md` and `docs/tasks/carl-hourly-accuracy-report-2026-11-30.md`.
+
+The first v0.48.0 automatic systems check ran at 19:00:11 EST, returned `ok`, and appeared as completed bridge job `schedule-773657f7d6b7058900e90bb8`. Its timer had systemd's default `AccuracyUSec=1min`, hence the 11-second delay. The next run was scheduled for 20:00 EST. Carl's first gpt coder smoke completed in 14.9 seconds with a valid final report, no delegation calls, and 9,865 input/1,722 output tokens; the report required two factual link/status corrections. See `docs/tasks/carl-gpt-coder-smoke-review-2026-11-30.md`.
+
 ## v0.48.0 Carl coder identity and model-free system check (2026-11-30)
 
-Coder bridge jobs now receive a coding-worker system prompt instead of Carl's EPM prompt; delegation and job-inspection tools are absent from their model schema and denied at runtime. Bridge jobs also omit administrative handoff. A deterministic `carl system-check` command records private JSONL checks for bridge freshness, Ollama HTTP, GPU VRAM, available memory, and home disk; `--latest` reads the last record. A checked-in `schedule: v1` file requests an hourly user timer, but no timer is installed yet. Full Go tests and vet passed on the host after the worker sandbox blocked loopback tests. See `docs/CARL-SYSTEM-CHECK.md` and task reports in `docs/tasks/`.
+Coder bridge jobs now receive a coding-worker system prompt instead of Carl's EPM prompt; delegation and job-inspection tools are absent from their model schema and denied at runtime. Bridge jobs also omit administrative handoff. A deterministic `carl system-check` command records private JSONL checks for bridge freshness, Ollama HTTP, GPU VRAM, available memory, and home disk; `--latest` reads the last record. Full Go tests and vet passed on the host after the worker sandbox blocked loopback tests. Both v0.48.0 binaries are installed with private backups. The approved hourly user timer is enabled; a manual check returned `ok` at 23:53 UTC. See `docs/CARL-SYSTEM-CHECK.md` and `docs/tasks/carl-v048-host-report-2026-11-30.md`.
 
 Interactive Carl on `gemma4:26b` returned CUDA OOM while StarRupture and pinned `gpt-oss:20b` shared the 3090 Ti. Use `/model gpt-oss:20b` while the game stays on this card; reassess after moving the game to the planned 3060. See `docs/tasks/carl-game-model-choice-2026-11-30.md`. Existing Carl processes retain their current model until changed in chat.
+
+The owner switched Carl to `gpt-oss:20b`; `ollama ps` showed that model alone. Five initial completed gpt turns took 0.5–17.2 seconds, while earlier brief gemma4 turns took roughly 40–57 seconds (different prompts). The current interactive Carl process predates the v0.48.0 binary install; it continues its existing session.
 
 ## Late 2026-11-30: worker selection and screenshot request
 

@@ -6,5 +6,6 @@ command:
   - system-check
 cwd: /home/quartermeat
 on_calendar: hourly
+accuracy: 1s
 timeout: 30s
 description: Deterministic hourly Carl systems check

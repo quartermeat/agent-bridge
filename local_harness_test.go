@@ -1866,6 +1866,77 @@ func TestHarnessLoopGuardAndContext(t *testing.T) {
 	}
 }
 
+func TestHarnessContextCapsAndSwitch(t *testing.T) {
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
+	var requested []int
+	fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/show" {
+			var body struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Model == "small" {
+				return harnessResponse(`{"model_info":{"x.context_length":8192}}`), nil
+			}
+			return harnessResponse(`{"model_info":{"x.context_length":131072}}`), nil
+		}
+		var body struct {
+			Options struct {
+				NumCtx int `json:"num_ctx"`
+			} `json:"options"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		requested = append(requested, body.Options.NumCtx)
+		return harnessResponse(`{"message":{"role":"assistant","content":"ok"},"done":true}`), nil
+	})
+	s := harnessSession{Model: "large", Cwd: t.TempDir()}
+	turn := func() {
+		t.Helper()
+		if _, err := s.turn(context.Background(), "hello", "http://ollama.test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn()
+	if err := s.setContext("65536"); err != nil {
+		t.Fatal(err)
+	}
+	turn()
+	s.Model, s.ContextLimit = "small", 0 // /model retains the override and clears the cache
+	turn()
+	if err := s.setContext("auto"); err != nil {
+		t.Fatal(err)
+	}
+	turn()
+	s.Model, s.ContextLimit = "large", 0
+	turn()
+	want := []int{32768, 65536, 8192, 8192, 32768}
+	if fmt.Sprint(requested) != fmt.Sprint(want) {
+		t.Fatalf("num_ctx = %v, want %v", requested, want)
+	}
+}
+
+func TestHarnessContextLimitValidation(t *testing.T) {
+	for _, value := range []string{"", "auto", "0", "1023", "262145", "1.5", "-2048", " 2048"} {
+		if _, err := parseHarnessContextLimit(value); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+		if err := localHarnessCommandNamed("carl", []string{"--context-limit", value}); err == nil || !strings.Contains(err.Error(), "context limit") {
+			t.Errorf("CLI %q: %v", value, err)
+		}
+	}
+	s := harnessSession{ContextOverride: 4096, ContextLimit: 4096}
+	if err := s.setContext("invalid"); err == nil || s.ContextOverride != 4096 || s.ContextLimit != 4096 {
+		t.Fatalf("invalid command mutated cap: override=%d effective=%d, %v", s.ContextOverride, s.ContextLimit, err)
+	}
+	if err := s.setContext("auto"); err != nil || s.ContextOverride != 0 || s.ContextLimit != 0 {
+		t.Fatalf("auto command: override=%d effective=%d, %v", s.ContextOverride, s.ContextLimit, err)
+	}
+}
+
 func TestHarnessEmptyAndThinkingOnly(t *testing.T) {
 	for _, thinking := range []string{"", "planning quietly"} {
 		t.Run(thinking, func(t *testing.T) {
