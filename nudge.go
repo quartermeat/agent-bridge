@@ -21,6 +21,8 @@ type nudgeConfig struct {
 	workingPhases                                                                  map[string]bool
 	minLabs                                                                        int
 	dryRun, recovery                                                               bool
+	pilotActions, pilotUnit                                                        string
+	unitState                                                                      func(string) string
 }
 
 type nudgeSource struct {
@@ -84,6 +86,8 @@ func nudgeCommand(args []string) error {
 	f.IntVar(&c.minLabs, "min-labs", 12, "minimum line labs")
 	f.BoolVar(&c.dryRun, "dry-run", false, "record intended messages without running Claude")
 	f.BoolVar(&c.recovery, "recovery", true, "send one recovery message after a poke")
+	f.StringVar(&c.pilotActions, "pilot-actions", "", "pilot actions.jsonl; when set, liveness comes from its newest entry and --pilot-unit instead of --status")
+	f.StringVar(&c.pilotUnit, "pilot-unit", "factorio-pilot", "systemd user unit of the pilot (pilot mode)")
 	phases := f.String("working-phases", "observing-action,host-plan-running,action-prepared,action-accepted,action-complete,line-working", "comma-separated working phases")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -101,6 +105,10 @@ func nudgeCommand(args []string) error {
 	}
 	if len(c.workingPhases) == 0 || c.to == "" || c.claudeBin == "" || c.claudeModel == "" {
 		return errors.New("nudge: working phases, destination, Claude executable and model are required")
+	}
+	if c.pilotActions != "" {
+		c.workingPhases["pilot-active"] = true
+		c.unitState = nudgeUnitState
 	}
 	w, err := newNudgeWatch(c, time.Now, nudgeExec)
 	if err != nil {
@@ -153,6 +161,61 @@ func nudgeExec(ctx context.Context, bin, model, prompt string) error {
 	return nil
 }
 
+func nudgeUnitState(unit string) string {
+	out, _ := exec.Command("systemctl", "--user", "is-active", unit).Output()
+	if st := strings.TrimSpace(string(out)); st != "" {
+		return st
+	}
+	return "unknown"
+}
+
+// nudgePilotSource derives liveness from the pilot's newest action entry and
+// its systemd unit state. ObservedAt is the newest action time, so --stale
+// measures how long the pilot has gone without acting.
+func nudgePilotSource(path, unit string, unitState func(string) string) (nudgeSource, error) {
+	var src nudgeSource
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return src, err
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	var last struct {
+		T    string   `json:"t"`
+		Args []string `json:"args"`
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		if json.Unmarshal([]byte(lines[i]), &last) == nil && last.T != "" {
+			break
+		}
+		last.T = ""
+	}
+	if last.T == "" {
+		return src, errors.New("pilot actions: no timestamped entry")
+	}
+	t, err := time.Parse("2006-01-02T15:04:05-0700", last.T)
+	if err != nil {
+		if t, err = time.Parse(time.RFC3339, last.T); err != nil {
+			return src, fmt.Errorf("pilot actions time: %w", err)
+		}
+	}
+	src.ObservedAt = t
+	st := "unknown"
+	if unitState != nil {
+		st = unitState(unit)
+	}
+	if st == "active" {
+		src.Phase = "pilot-active"
+	} else {
+		src.Phase = "pilot-unit-" + st
+	}
+	action := strings.Join(last.Args, " ")
+	if len(action) > 120 {
+		action = action[:120]
+	}
+	src.Detail = fmt.Sprintf("last pilot action %s: %s", last.T, action)
+	return src, nil
+}
+
 func nudgeLabCount(detail string) (int, bool) {
 	m := nudgeLabsBefore.FindStringSubmatch(detail)
 	if m == nil {
@@ -174,9 +237,15 @@ func (w *nudgeWatch) cycle() error {
 		s.PokesToday = 0
 	}
 	var src nudgeSource
-	b, readErr := os.ReadFile(w.c.status)
-	if readErr == nil {
-		readErr = json.Unmarshal(b, &src)
+	var readErr error
+	if w.c.pilotActions != "" {
+		src, readErr = nudgePilotSource(w.c.pilotActions, w.c.pilotUnit, w.c.unitState)
+	} else {
+		var b []byte
+		b, readErr = os.ReadFile(w.c.status)
+		if readErr == nil {
+			readErr = json.Unmarshal(b, &src)
+		}
 	}
 	reasons := make([]string, 0, 4)
 	if readErr != nil {

@@ -192,3 +192,47 @@ func TestNudgeUnavailableStatus(t *testing.T) {
 		t.Fatalf("recovery: %+v", w.s)
 	}
 }
+
+func TestNudgePilotSource(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "actions.jsonl")
+	data := `{"t": "2026-12-01T21:49:55-0500", "args": ["call", "status"]}` + "\n" +
+		`{"t": "2026-12-01T21:50:03-0500", "args": ["call", "run_plan", "{}"]}` + "\n"
+	if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src, err := nudgePilotSource(p, "factorio-pilot", func(string) string { return "active" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 12, 2, 2, 50, 3, 0, time.UTC)
+	if !src.ObservedAt.Equal(want) || src.Phase != "pilot-active" || !strings.Contains(src.Detail, "run_plan") {
+		t.Fatalf("source = %+v", src)
+	}
+	src, _ = nudgePilotSource(p, "factorio-pilot", func(string) string { return "inactive" })
+	if src.Phase != "pilot-unit-inactive" {
+		t.Fatalf("phase = %q", src.Phase)
+	}
+}
+
+func TestNudgePilotModeIdleWhenStale(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "actions.jsonl")
+	if err := os.WriteFile(p, []byte(`{"t": "2026-12-01T21:50:03-0500", "args": ["call", "status"]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 2, 3, 5, 0, 0, time.UTC)
+	c := nudgeConfig{stateDir: dir, pilotActions: p, pilotUnit: "u", unitState: func(string) string { return "active" },
+		workingPhases: map[string]bool{"pilot-active": true}, stale: 10 * time.Minute, tickFrozen: 5 * time.Minute,
+		idleAfter: 0, repokeEvery: time.Hour, to: "x", dryRun: true}
+	w, err := newNudgeWatch(c, func() time.Time { return now }, func(context.Context, string, string, string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.cycle(); err != nil {
+		t.Fatal(err)
+	}
+	if !w.s.Idle || len(w.s.Reasons) != 1 || w.s.Reasons[0] != "status stale" {
+		t.Fatalf("status = %+v", w.s)
+	}
+}

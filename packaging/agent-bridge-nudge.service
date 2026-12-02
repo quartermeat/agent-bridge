@@ -4,7 +4,7 @@ Description=Agent Bridge Factorio crew nudge watchdog
 [Service]
 Type=simple
 WorkingDirectory=%h
-ExecStart=%h/.local/bin/agent-bridge nudge
+ExecStart=%h/.local/bin/agent-bridge nudge --pilot-actions %h/.local/state/factorio-pilot/actions.jsonl --pilot-unit factorio-pilot --stale 10m
 Restart=always
 RestartSec=5s
 UMask=0077
