@@ -1,13 +1,17 @@
-# The quiet table
+# The flour print
 
-Everyone had a bowl except the girl beside the flour sacks. Her spoon was still hanging on its nail. Nell caught the girl’s eye and set a place for her without ringing the bell.
+A loaf vanished from the cooling rack. The till still balanced. Little half-moons of flour led from the rack to the yard, where the missing loaf was holding a gate open for the soup cart. Nell put a brick under the gate and reclaimed breakfast.
 
 | Stock | Pieces |
 | --- | ---: |
-| salt | 2 |
-| wheat | 1 |
-| oat | 2 |
-| crust | 2 |
-| rye | 3 |
+| rye | 1 |
+| yeast | 2 |
+| malt | 2 |
+| crust | 4 |
+| loaf | 2 |
+| bun | 3 |
+| spice | 3 |
+| anise | 2 |
+| fig | 3 |
 
-Brass token found in the apron pocket: `v0.57.0`.
+Brass token found in the apron pocket: `v0.57.1`.
