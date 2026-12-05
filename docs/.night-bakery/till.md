@@ -1,15 +1,13 @@
-# The ferry order
+# The quiet table
 
-The first ferry came in with ice on its rope. Nell counted twelve dripping coats, looked at the three small loaves on the sill, and slid a stockpot onto the fire. By the time the bell rang she was serving bread soup.
+Everyone had a bowl except the girl beside the flour sacks. Her spoon was still hanging on its nail. Nell caught the girl’s eye and set a place for her without ringing the bell.
 
 | Stock | Pieces |
 | --- | ---: |
-| crust | 1 |
-| loaf | 2 |
-| anise | 2 |
-| salt | 4 |
+| salt | 2 |
+| wheat | 1 |
+| oat | 2 |
+| crust | 2 |
 | rye | 3 |
-| box | 3 |
-| oats | 3 |
 
-Brass token found in the apron pocket: `v0.35.0`.
+Brass token found in the apron pocket: `v0.57.0`.
