@@ -10,6 +10,8 @@ Evaluate changes with comparable tasks across available backends. Record whether
 
 An interactive timer now wakes Carl with a prompt. The default asks for one word, `ping`. An explicitly requested callback can produce a different reply. The chat retains the model-authored answer. See the [harness guide](OLLAMA-HARNESS.md#chat-timers) and [timer verification](tasks/carl-chat-timers-2026-12-01.md).
 
+Tucked behind the bell log is [the night baker’s four-hole receipt](.night-bakery/receipt.md).
+
 ## Carl diagnostic confirmations (2026-12-01)
 
 The owner reported repeated permission prompts while Carl inspected a stuck bridge job. The default interactive session now runs narrowly recognized read-only diagnostic commands directly. See the [permission regression check](tasks/carl-inspection-permissions-2026-12-01.md) for examples and verification.

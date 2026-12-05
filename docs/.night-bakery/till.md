@@ -1,17 +1,12 @@
-# The flour print
+# The second bell
 
-A loaf vanished from the cooling rack. The till still balanced. Little half-moons of flour led from the rack to the yard, where the missing loaf was holding a gate open for the soup cart. Nell put a brick under the gate and reclaimed breakfast.
+Before Nell went upstairs she wound the oven bell. At its little ping she came back down, checked the new dough, and started another batch. By the till lay a warm heel of bread with a note in her handwriting. “For whoever works out whose shift this really was.”
 
 | Stock | Pieces |
 | --- | ---: |
-| rye | 1 |
-| yeast | 2 |
-| malt | 2 |
-| crust | 4 |
+| salt | 3 |
 | loaf | 2 |
-| bun | 3 |
-| spice | 3 |
-| anise | 2 |
-| fig | 3 |
+| clove | 3 |
+| spice | 2 |
 
-Brass token found in the apron pocket: `v0.57.1`.
+Brass token found in the apron pocket: `v0.58.0`.
