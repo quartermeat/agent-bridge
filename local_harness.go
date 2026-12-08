@@ -2874,6 +2874,14 @@ func localHarnessCommandNamed(name string, args []string) error {
 			lines <- scan.Text()
 		}
 	}()
+	titled := harnessIsTTY(os.Stdout)
+	task := ""
+	title := func(busy bool) {
+		if titled {
+			setCarlTitle(os.Stdout, carlTitle(s.Model, s.Cwd, task, busy))
+		}
+	}
+	title(false)
 	fmt.Printf("Carl (%s, host access%s). Type /exit to leave.\n", s.Model, map[bool]string{true: ", --yes confirmations off", false: ", confirmations on"}[*yes])
 	attentionTicker := time.NewTicker(60 * time.Second)
 	defer attentionTicker.Stop()
@@ -2930,6 +2938,8 @@ func localHarnessCommandNamed(name string, args []string) error {
 			return nil
 		case "/clear":
 			s.Messages = nil
+			task = ""
+			title(false)
 			continue
 		case "/models":
 			models, loaded, err = harnessModels(ctx, base)
@@ -2972,6 +2982,8 @@ func localHarnessCommandNamed(name string, args []string) error {
 			s.deliverTimers(ctx, base, signals)
 			continue
 		}
+		task = line
+		title(true)
 		turnCtx, cancel := context.WithCancel(ctx)
 		result := make(chan error, 1)
 		go func() { _, err := s.turn(turnCtx, line, base); result <- err }()
@@ -2990,6 +3002,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 			fmt.Fprintln(os.Stderr, "Carl: turn cancelled")
 		}
 		cancel()
+		title(false)
 		s.deliverTimers(ctx, base, signals)
 		s.noticeAttention(ctx, os.Stdout)
 	}
