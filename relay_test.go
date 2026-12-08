@@ -29,6 +29,8 @@ func TestRelayPollPinsFiltersAndBounds(t *testing.T) {
 	tree, _ := json.Marshal(map[string]any{"tree": entries, "truncated": false})
 	s, err := pollRelay(context.Background(), relayState{}, func(ctx context.Context, endpoint string) ([]byte, error) {
 		switch endpoint {
+		case "":
+			return []byte(testRelayMetadata), nil
 		case "git/ref/heads/main":
 			return []byte(`{"object":{"sha":"` + sha + `"}}`), nil
 		case "git/trees/" + sha + "?recursive=1":
@@ -52,6 +54,7 @@ func TestRelayConcurrentSyncAndFailureRecovery(t *testing.T) {
 	fake := `#!/bin/sh
 [ "$1 $2 $3 $4 $5" = "api --hostname github.com --method GET" ] || exit 2
 case "$6" in
+repos/quartermeat/agent-relay) echo '` + testRelayMetadata + `';;
 repos/quartermeat/agent-relay/git/ref/heads/main)
  if [ -f "$TEST_RELAY/fail" ]; then echo '{"object":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}'; else echo '{"object":{"sha":"` + sha + `"}}'; fi;;
 repos/quartermeat/agent-relay/git/trees/` + sha + `\?recursive=1)
@@ -96,7 +99,7 @@ esac
 	if err := json.Unmarshal(out.Bytes(), &s); err != nil || s.Commit != sha || s.Error == "" || s.LastSuccess == nil || s.LatestInbound == nil || s.Total != 1 {
 		t.Fatalf("failed poll lost state %+v: %v", s, err)
 	}
-	ref := latestRelayReference()
+	ref, _ := relayAttentionReferences()
 	if ref == nil || ref.Blob != sha || ref.ID != "2026-12-01-01" {
 		t.Fatalf("Carl reference %+v", ref)
 	}

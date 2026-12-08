@@ -37,24 +37,25 @@ type attentionJob struct {
 }
 
 type attentionReport struct {
-	LatestTermux     *relayReference             `json:"latest_termux_to_pc,omitempty"`
-	Version          int                         `json:"version"`
-	SampledAt        time.Time                   `json:"sampled_at"`
-	SnapshotSource   string                      `json:"snapshot_source"`
-	Host             string                      `json:"host"`
-	HostCheckedAt    time.Time                   `json:"host_checked_at,omitempty"`
-	HostSource       string                      `json:"host_source"`
-	HostChecks       map[string]systemCheckProbe `json:"host_checks"`
-	HourlyHost       string                      `json:"hourly_host,omitempty"`
-	HourlyCheckedAt  time.Time                   `json:"hourly_checked_at,omitempty"`
-	HourlyChecks     map[string]systemCheckProbe `json:"hourly_checks,omitempty"`
-	Agents           []attentionAgent            `json:"agents"`
-	Jobs             []attentionJob              `json:"jobs"`
-	OmittedAgents    int                         `json:"omitted_agents,omitempty"`
-	OmittedJobs      int                         `json:"omitted_jobs,omitempty"`
-	OmittedIncidents int                         `json:"omitted_incidents,omitempty"`
-	Incidents        []attentionIncident         `json:"incidents"`
-	Diagnostics      []attentionDiag             `json:"diagnostics,omitempty"`
+	SharedRelayStatusFile string                      `json:"shared_relay_status_file,omitempty"`
+	LatestTermux          *relayReference             `json:"latest_termux_to_pc,omitempty"`
+	Version               int                         `json:"version"`
+	SampledAt             time.Time                   `json:"sampled_at"`
+	SnapshotSource        string                      `json:"snapshot_source"`
+	Host                  string                      `json:"host"`
+	HostCheckedAt         time.Time                   `json:"host_checked_at,omitempty"`
+	HostSource            string                      `json:"host_source"`
+	HostChecks            map[string]systemCheckProbe `json:"host_checks"`
+	HourlyHost            string                      `json:"hourly_host,omitempty"`
+	HourlyCheckedAt       time.Time                   `json:"hourly_checked_at,omitempty"`
+	HourlyChecks          map[string]systemCheckProbe `json:"hourly_checks,omitempty"`
+	Agents                []attentionAgent            `json:"agents"`
+	Jobs                  []attentionJob              `json:"jobs"`
+	OmittedAgents         int                         `json:"omitted_agents,omitempty"`
+	OmittedJobs           int                         `json:"omitted_jobs,omitempty"`
+	OmittedIncidents      int                         `json:"omitted_incidents,omitempty"`
+	Incidents             []attentionIncident         `json:"incidents"`
+	Diagnostics           []attentionDiag             `json:"diagnostics,omitempty"`
 }
 
 type attentionDiag struct {
@@ -197,7 +198,7 @@ func attentionHostState(h systemCheckRecord) string {
 func collectCarlAttention(ctx context.Context, d attentionDeps) (attentionReport, error) {
 	now := d.Now().UTC()
 	r := attentionReport{Version: 1, SampledAt: now, SnapshotSource: "latest", Agents: []attentionAgent{}, Jobs: []attentionJob{}, Incidents: []attentionIncident{}}
-	r.LatestTermux = latestRelayReference()
+	r.LatestTermux, r.SharedRelayStatusFile = relayAttentionReferences()
 	s, err := d.Latest()
 	if err != nil {
 		r.SnapshotSource = "direct_refresh"

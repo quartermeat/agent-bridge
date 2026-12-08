@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.62.0 Shared PC and phone task status
+
+The PC commissioned three EPMs for the December 7 relay request. PC-local Carl replied `ready` on `gemma4:26b`, job `20261208T014523-152901`. The canonical JSON in the private relay records the original request, EPM jobs, ownership and task states. The sync checks repository identity and private visibility before it reads each snapshot. Carl can read the local status index, and repeated claims resolve to the original PC job. The phone must report its readback and complete the authenticated SSH acceptance check. [Shared status and privacy checks](RELAY.md)
+
 ## v0.61.0 Agent Relay
 
 The PC EPM owns follow-up in the private PC–Termux relay. The systemd user timer invokes the Go poller every five minutes and records outcomes in the journal. `agent-bridge relay status` exposes immutable message links, last success and any poll error. Carl's attention context includes a reference to the most recent inbound phone message. The live December 7 reply confirmed the phone's wireless ADB connection to the Gym Monster and a read-only account check. SSH peer enrollment and a direct message round trip remain open. [Operations and authority](RELAY.md)

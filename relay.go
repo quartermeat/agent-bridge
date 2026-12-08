@@ -30,6 +30,9 @@ type relayMessage struct {
 }
 
 type relayState struct {
+	IndexVersion  int            `json:"index_version,omitempty"`
+	Shared        *relayShared   `json:"shared_status,omitempty"`
+	SharedURL     string         `json:"shared_status_url,omitempty"`
 	Commit        string         `json:"commit,omitempty"`
 	CheckedAt     time.Time      `json:"checked_at"`
 	LastSuccess   *time.Time     `json:"last_success,omitempty"`
@@ -72,6 +75,9 @@ func readRelayState(path string) (relayState, error) {
 		return s, errors.New("relay state exceeds size limit")
 	}
 	err = json.Unmarshal(b, &s)
+	if err == nil && s.Shared != nil {
+		err = s.Shared.validate()
+	}
 	return s, err
 }
 
@@ -102,20 +108,23 @@ func saveRelayState(path string, s relayState) error {
 	return pipeSyncDir(dir)
 }
 
-func latestRelayReference() *relayReference {
+func relayAttentionReferences() (*relayReference, string) {
 	path, err := relayStatePath()
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	s, err := readRelayState(path)
 	if err != nil {
-		return nil
+		return nil, ""
 	}
 	ref := s.inboundReference()
 	if ref != nil {
 		ref.StatusFile = path
 	}
-	return ref
+	if s.Shared != nil {
+		return ref, path
+	}
+	return ref, ""
 }
 
 func (s relayState) inboundReference() *relayReference {
@@ -131,8 +140,11 @@ func (s relayState) inboundReference() *relayReference {
 }
 
 func relayCommand(args []string, out io.Writer) error {
+	if len(args) == 3 && args[0] == "claim" {
+		return relayClaim(args[1], args[2], out)
+	}
 	if len(args) != 1 || (args[0] != "sync" && args[0] != "status") {
-		return errors.New("usage: agent-bridge relay sync|status")
+		return errors.New("usage: agent-bridge relay sync|status|claim REQUEST NAME")
 	}
 	path, err := relayStatePath()
 	if err != nil {
@@ -192,7 +204,11 @@ func relayCommand(args []string, out io.Writer) error {
 }
 
 func relayAPI(ctx context.Context, endpoint string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "--method", "GET", "repos/"+relayRepository+"/"+endpoint)
+	resource := "repos/" + relayRepository
+	if endpoint != "" {
+		resource += "/" + endpoint
+	}
+	cmd := exec.CommandContext(ctx, "gh", "api", "--hostname", "github.com", "--method", "GET", resource)
 	const limit = 4 << 20
 	out := &cappedWriter{Limit: limit + 1}
 	cmd.Stdout = out
@@ -209,6 +225,18 @@ func relayAPI(ctx context.Context, endpoint string) ([]byte, error) {
 }
 
 func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context, string) ([]byte, error)) (relayState, error) {
+	meta, err := fetch(ctx, "")
+	if err != nil {
+		return prev, err
+	}
+	var repo struct {
+		FullName   string `json:"full_name"`
+		Private    bool
+		Visibility string
+	}
+	if json.Unmarshal(meta, &repo) != nil || repo.FullName != relayRepository || !repo.Private || repo.Visibility != "private" {
+		return prev, errors.New("GitHub relay repository privacy could not be verified")
+	}
 	var ref struct{ Object struct{ SHA string } }
 	b, err := fetch(ctx, "git/ref/heads/main")
 	if err != nil {
@@ -218,7 +246,7 @@ func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context,
 		return prev, errors.New("invalid GitHub main reference")
 	}
 	commit := ref.Object.SHA
-	if commit == prev.Commit && prev.LastSuccess != nil {
+	if commit == prev.Commit && prev.LastSuccess != nil && prev.IndexVersion == 1 {
 		return prev, nil
 	}
 	b, err = fetch(ctx, "git/trees/"+commit+"?recursive=1")
@@ -232,8 +260,20 @@ func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context,
 	if json.Unmarshal(b, &tree) != nil || tree.Truncated == nil || *tree.Truncated || tree.Tree == nil {
 		return prev, errors.New("incomplete GitHub relay tree")
 	}
-	s := relayState{Commit: commit}
+	s := relayState{Commit: commit, IndexVersion: 1}
 	for _, e := range tree.Tree {
+		if e.Path == relaySharedPath {
+			if e.Type != "blob" || e.Mode != "100644" || !relaySHA.MatchString(e.SHA) || s.Shared != nil {
+				return prev, errors.New("invalid relay shared status entry")
+			}
+			shared, err := fetchRelayShared(ctx, e.SHA, fetch)
+			if err != nil {
+				return prev, err
+			}
+			s.Shared = shared
+			s.SharedURL = "https://github.com/" + relayRepository + "/blob/" + commit + "/" + relaySharedPath
+			continue
+		}
 		if e.Type != "blob" || (e.Mode != "100644" && e.Mode != "100755") || len(e.Path) > 255 || !strings.HasPrefix(e.Path, "messages/") {
 			continue
 		}

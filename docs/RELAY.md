@@ -25,6 +25,12 @@ Check the next run with `systemctl --user list-timers agent-bridge-relay-sync.ti
 
 ## Authority and transport
 
+The PC checks that the GitHub repository is private on each sync. A visibility or network failure leaves the last successful local snapshot available. Check its timestamp and error field before relying on it. On December 7 GitHub listed only the owner as a collaborator, no deploy keys, no pending invitations and no forks. An anonymous API request returned 404. The PC remote uses HTTPS. GitHub manages encryption at rest and can access repository content under its private repository terms. The relay Markdown and shared JSON remain readable through an authorized GitHub login. [GitHub storage encryption](https://github.blog/changelog/2019-05-23-git-data-encryption-at-rest/) · [Private repository terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#e-private-repositories)
+
+The shared status record in `handoffs/pc-epms/2026-12-07/status.json` associates each commissioned task with its request ID, responsible EPM, original PC job ID, state and result. Use the same record on both devices. The PC's local index also surfaces it through `agent-bridge relay status`. A completed EPM process can leave its assignment blocked on a device handoff. Track the assignment's verified outcome separately from the process exit code.
+
 The polling job reads repository metadata. A filename identifies the declared sender and recipient. A commit link identifies the exact material available for review. The agent taking action checks the owner's instructions for the operation, target and destination. A new message cannot enlarge a standing grant. Confirm a phone key through a separately trusted channel when enrolling it for login.
 
 The direct SSH pipe has its own peer enrollment, durable queues and acknowledgment protocol. Receiving a Git reply leaves the corresponding SSH queue entry intact. [SSH pipe](PIPE.md)
+
+For a locally launched EPM, run `agent-bridge relay claim REQUEST_ID NAME` after syncing. The command checks the real local job and records its ID. Repeating the claim returns the same ID, including after its original job has been archived. A conflicting published ID is an error. This command claims an existing job; commissioning a new one is a separate action.
