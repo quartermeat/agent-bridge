@@ -407,6 +407,9 @@ func TestStartClaudeDefaultsToEPM(t *testing.T) {
 }
 
 func TestStartRejectsClaudeCoder(t *testing.T) {
+	if err := start([]string{"--role", "crewmate"}); err == nil || !strings.Contains(err.Error(), "running Captain") {
+		t.Fatalf("direct crewmate start: %v", err)
+	}
 	if err := start([]string{"--cwd", t.TempDir(), "--agent", "claude", "--role", "coder"}); err == nil || !strings.Contains(err.Error(), "Claude cannot run the coder role without --fallback-for") {
 		t.Fatalf("Claude coder start: %v", err)
 	}
@@ -421,6 +424,51 @@ func TestStartRejectsClaudeCoder(t *testing.T) {
 	}
 	if err := validAgentRole("codex", "coder"); err != nil {
 		t.Fatalf("Codex coder: %v", err)
+	}
+}
+
+func TestCrewmateCanParentCoderJob(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	parent := Job{ID: "live-crewmate", Agent: "claude", Role: "crewmate", Status: "running", WorkerPID: os.Getpid(), WorkerStart: processStart(os.Getpid())}
+	dir, _ := jobDir(parent.ID)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJob(parent); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "agent-bridge")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	fake := filepath.Join(tmp, "fake-codex")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\ncat >/dev/null\nprintf '{\"type\":\"thread.started\",\"thread_id\":\"worker-session\"}\\n{\"type\":\"turn.completed\"}\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(tmp, "prompt.txt")
+	if err := os.WriteFile(prompt, []byte("test coder task"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "start", "--cwd", tmp, "--role", "coder", "--parent-job", parent.ID, "--prompt-file", prompt)
+	cmd.Env = append(os.Environ(), "AGENT_BRIDGE_LAUNCH_MODE=direct", "AGENT_BRIDGE_CODEX_BIN="+fake)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("crewmate spawn: %v", err)
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		t.Fatal("missing coder job ID")
+	}
+	j, err := readJob(id)
+	if err != nil || j.Role != "coder" || j.SpawnedBy == nil || j.SpawnedBy.AgentID != parent.ID {
+		t.Fatalf("coder job: %+v %v", j, err)
+	}
+	wait := exec.Command(bin, "wait", "--interval", "100ms", id)
+	wait.Env = cmd.Env
+	if out, err := wait.CombinedOutput(); err != nil {
+		t.Fatalf("coder wait: %v: %s", err, out)
 	}
 }
 

@@ -10,8 +10,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -106,7 +108,68 @@ func defaultCrewmateMailbox() (string, error) {
 	return filepath.Join(home, ".steam/debian-installation/steamapps/common/StarRupture/StarRupture/Binaries/Win64/ue4ss/Mods/Crewmate/mailbox"), nil
 }
 
-func crewmateCommand(args []string) error {
+func crewmateEntry(args []string) (result error) {
+	parent := os.Getenv("AGENT_BRIDGE_CAPTAIN_JOB")
+	stateDir := ""
+	clean := make([]string, 0, len(args))
+	angel := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--parent-job" && i+1 < len(args):
+			i++
+			parent = args[i]
+		case strings.HasPrefix(arg, "--parent-job="):
+			parent = strings.TrimPrefix(arg, "--parent-job=")
+		case arg == "--state-dir" && i+1 < len(args):
+			clean = append(clean, arg)
+			i++
+			stateDir = args[i]
+			clean = append(clean, args[i])
+		case strings.HasPrefix(arg, "--state-dir="):
+			stateDir = strings.TrimPrefix(arg, "--state-dir=")
+			clean = append(clean, arg)
+		default:
+			clean = append(clean, arg)
+			angel = angel || arg == "--angel"
+		}
+	}
+	if stateDir == "" {
+		var err error
+		stateDir, err = root()
+		if err != nil {
+			return err
+		}
+	}
+	if err := os.Setenv("AGENT_BRIDGE_STATE_DIR", stateDir); err != nil {
+		return err
+	}
+	parentJob, err := readJob(parent)
+	if parent == "" || err != nil || parentJob.Role != "captain" || parentJob.Status != "running" || !alive(parentJob.WorkerPID, parentJob.WorkerStart) {
+		return errors.New("only a running Captain can start a Crewmate EPM")
+	}
+	profiles, err := loadProfiles()
+	if err != nil {
+		return err
+	}
+	profile, ok := profiles["claude-deep"]
+	if !ok || canonicalAgent(profile.Agent) != "claude" {
+		return errors.New("claude-deep profile is unavailable for Crewmate EPM")
+	}
+	job, err := registerGameJob("crewmate", parent, stateDir, profile)
+	if err != nil {
+		return err
+	}
+	defer func() { result = finishGameJob(job, result) }()
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if angel {
+		return crewmateAngelCommand(clean, ctx)
+	}
+	return crewmateCommand(clean, ctx)
+}
+
+func crewmateCommand(args []string, ctx context.Context) error {
 	if err := os.Chdir(os.Getenv("HOME")); err != nil {
 		log.Printf("crewmate cwd recovery failed: %v", err)
 		return err
@@ -141,13 +204,13 @@ func crewmateCommand(args []string) error {
 		*notes = defaultCaptainNotes(*stateDir)
 	}
 	if !*watch {
-		return runCrewmate(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf, *notes)
+		return runCrewmate(ctx, *mailbox, *stateDir, crewmatePollInterval, log.Printf, *notes)
 	}
 	watcher, err := newCrewmateWatcher(*mailbox, *stateDir, *notes, false, *watchEvery, log.Printf)
 	if err != nil {
 		return err
 	}
-	return runCrewmateWatching(context.Background(), *mailbox, *stateDir, crewmatePollInterval, log.Printf, watcher, *notes)
+	return runCrewmateWatching(ctx, *mailbox, *stateDir, crewmatePollInterval, log.Printf, watcher, *notes)
 }
 
 func newCrewmateClaude(mailbox, stateDir string, notesPath ...string) (*voiceClaude, error) {
@@ -160,6 +223,14 @@ func newCrewmateClaude(mailbox, stateDir string, notesPath ...string) (*voiceCla
 		return nil, err
 	}
 	c := newVoiceClaude()
+	profiles, err := loadProfiles()
+	if err != nil {
+		return nil, err
+	}
+	profile, ok := profiles["claude-deep"]
+	if !ok || canonicalAgent(profile.Agent) != "claude" {
+		return nil, errors.New("claude-deep profile is unavailable for Crewmate EPM")
+	}
 	c.stateErr = nil
 	c.statePath = filepath.Join(stateDir, "crewmate", "claude-session-id")
 	c.workDir = workDir
@@ -167,7 +238,7 @@ func newCrewmateClaude(mailbox, stateDir string, notesPath ...string) (*voiceCla
 	if len(notesPath) > 0 && notesPath[0] != "" {
 		notes = notesPath[0]
 	}
-	c.commandArgs = []string{"-p", "--output-format", "json", "--strict-mcp-config",
+	c.commandArgs = []string{"-p", "--model", profile.Model, "--effort", profile.Effort, "--output-format", "json", "--strict-mcp-config",
 		"--mcp-config=" + crewmateMCPConfig(self, mailbox, notes), "--tools=",
 		"--allowed-tools=mcp__crewmate__*", "--permission-mode", "dontAsk",
 		"--append-system-prompt", crewmateInstructions}

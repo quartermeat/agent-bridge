@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ import (
 
 const captainInstructions = "You are the Captain playing StarRupture through the captain tools. Play well and safely. Observe the world, decide, and act. Prefer crewmate lookups over guessing; record every crewmate gap with note. Keep chat narration short. Never quit the game, change settings, or open menus that leave the world unless the goal requires it. Never save over or delete saves. Yield to human input."
 
-func captainCommand(args []string) error {
+func captainCommand(args []string) (result error) {
 	if err := os.Chdir(os.Getenv("HOME")); err != nil {
 		log.Printf("captain cwd recovery failed: %v", err)
 		return err
@@ -30,11 +31,12 @@ func captainCommand(args []string) error {
 	notes := f.String("notes", "", "Captain notes file")
 	interval := f.Duration("interval", 5*time.Second, "Minimum gap between turns")
 	stateDir := f.String("state-dir", "", "Bridge state directory")
+	noCrewmate := f.Bool("no-crewmate", false, "Run without the Crewmate EPM")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 || *turns < 0 || *interval < 0 {
-		return errors.New("usage: agent-bridge captain [--mailbox DIR] [--goal TEXT] [--goal-file PATH] [--turns N] [--notes PATH] [--interval DURATION] [--state-dir DIR]")
+		return errors.New("usage: agent-bridge captain [--mailbox DIR] [--goal TEXT] [--goal-file PATH] [--turns N] [--notes PATH] [--interval DURATION] [--state-dir DIR] [--no-crewmate]")
 	}
 	if *mailbox == "" {
 		var err error
@@ -53,9 +55,71 @@ func captainCommand(args []string) error {
 	if *notes == "" {
 		*notes = defaultCaptainNotes(*stateDir)
 	}
+	if err := os.Setenv("AGENT_BRIDGE_STATE_DIR", *stateDir); err != nil {
+		return err
+	}
+	job, err := registerGameJob("captain", "", *stateDir, Profile{})
+	if err != nil {
+		return err
+	}
+	defer func() { result = finishGameJob(job, result) }()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if !*noCrewmate {
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		child := exec.Command(self, "crewmate", "--angel", "--watch", "--mailbox", *mailbox, "--notes", *notes, "--state-dir", *stateDir)
+		child.Env = append(os.Environ(), "AGENT_BRIDGE_CAPTAIN_JOB="+job.ID)
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			return fmt.Errorf("start crewmate: %w", err)
+		}
+		childDone := make(chan error, 1)
+		go func() { childDone <- child.Wait() }()
+		defer func() {
+			_ = child.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-childDone:
+			case <-time.After(3 * time.Second):
+				_ = child.Process.Kill()
+				<-childDone
+			}
+		}()
+	}
 	return runCaptain(ctx, *mailbox, *stateDir, *notes, *goal, *turns, *interval, log.Printf, *goalFile)
+}
+
+func registerGameJob(role, parent, stateDir string, profile Profile) (Job, error) {
+	id := fmt.Sprintf("%s-%d", time.Now().UTC().Format("20060102T150405"), os.Getpid())
+	dir := filepath.Join(stateDir, "jobs", id)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return Job{}, err
+	}
+	now := time.Now().UTC()
+	j := Job{ID: id, Name: role, Agent: "claude", Role: role, Profile: profile.Name, Model: profile.Model, Effort: profile.Effort, Cwd: os.Getenv("HOME"), Sandbox: "read-only", Launcher: "local", Status: "running", CreatedAt: now, WorkerPID: os.Getpid(), WorkerStart: processStart(os.Getpid())}
+	if parent != "" {
+		j.SpawnedBy = &Spawner{AgentID: parent, Provider: "claude"}
+		j.Depth = 1
+	}
+	if err := writeJob(j); err != nil {
+		return Job{}, err
+	}
+	return j, nil
+}
+
+func finishGameJob(j Job, runErr error) error {
+	code := 0
+	j.Status = "completed"
+	if runErr != nil {
+		code, j.Status, j.Error = 1, "failed", runErr.Error()
+	}
+	j.ExitCode = &code
+	if err := writeJob(j); err != nil {
+		return errors.Join(runErr, err)
+	}
+	return runErr
 }
 
 func captainMCPConfig(self, mailbox, notes, stateDir string) string {

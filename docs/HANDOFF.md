@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v0.63.0 Crewmate EPM
+
+Captain now registers its lifetime as a job and starts a `claude-deep` Crewmate EPM child on the shared mailbox and notes. Standalone crewmate starts are refused; `--no-crewmate` keeps the old Captain-only flow. Disable and remove any previously installed standalone crewmate user service.
+
 ## v0.62.1 Carl's stuck observability job
 
 The December 7 hourly check at 21:00 Eastern was healthy. Carl still reported a stuck November 29 observability job. Issue AB-027 identifies a missing Claude executable. The launcher had written its queued record before looking up the executable, and returned the error without updating that record. Bridge launches now record a terminal failure and its cause when executable lookup fails. The regression test exercises the normal start path.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -64,6 +65,90 @@ func TestCaptainLoopTurnsStopAndUsage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCaptainJobRecordLifecycle(t *testing.T) {
+	_, stateDir := fakeClaude(t, "ok")
+	mailbox := t.TempDir()
+	oldCwd, _ := os.Getwd()
+	defer os.Chdir(oldCwd)
+	if err := captainCommand([]string{"--no-crewmate", "--turns", "1", "--mailbox", mailbox, "--state-dir", stateDir}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(stateDir, "jobs"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("job entries: %v %v", entries, err)
+	}
+	j, err := readJob(entries[0].Name())
+	if err != nil || j.Role != "captain" || j.Agent != "claude" || j.Status != "completed" || j.WorkerPID != os.Getpid() || j.WorkerStart != processStart(os.Getpid()) {
+		t.Fatalf("captain job: %+v %v", j, err)
+	}
+}
+
+func TestCaptainStartsCrewmateAndRoutesAsk(t *testing.T) {
+	_, stateDir := fakeClaude(t, "ok")
+	mailbox := t.TempDir()
+	bin := filepath.Join(t.TempDir(), "agent-bridge")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v: %s", err, out)
+	}
+	cmd := exec.Command(bin, "captain", "--mailbox", mailbox, "--state-dir", stateDir, "--interval", "1s")
+	cmd.Env = os.Environ()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	var captain, crewmate Job
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, _ := os.ReadDir(filepath.Join(stateDir, "jobs"))
+		for _, entry := range entries {
+			j, err := readJob(entry.Name())
+			if err != nil {
+				continue
+			}
+			if j.Role == "captain" {
+				captain = j
+			} else if j.Role == "crewmate" {
+				crewmate = j
+			}
+		}
+		if captain.Status == "running" && crewmate.Status == "running" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if captain.Status != "running" || crewmate.Status != "running" || crewmate.SpawnedBy == nil || crewmate.SpawnedBy.AgentID != captain.ID || crewmate.Profile != "claude-deep" {
+		t.Fatalf("captain=%+v crewmate=%+v", captain, crewmate)
+	}
+	// Let the child establish its EOF cursor before sending a new request.
+	time.Sleep(250 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	answer := captainAskCrewmate(ctx, mailbox, "test lookup")
+	b, _ := json.Marshal(answer)
+	if !bytes.Contains(b, []byte("spoken reply")) {
+		t.Fatalf("ask_crewmate: %s", b)
+	}
+	if err := os.WriteFile(filepath.Join(mailbox, "captain.stop"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("captain did not stop")
+	}
+	for _, id := range []string{captain.ID, crewmate.ID} {
+		j, err := readJob(id)
+		if err != nil || j.Status != "completed" {
+			t.Fatalf("stopped job %s: %+v %v", id, j, err)
+		}
 	}
 }
 

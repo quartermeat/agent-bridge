@@ -404,7 +404,7 @@ func crewmateSnapshot(mailbox string) map[string]any {
 	return crewmateToolText(string(result), false)
 }
 
-func crewmateAngelCommand(args []string) error {
+func crewmateAngelCommand(args []string, ctx context.Context) error {
 	if err := os.Chdir(os.Getenv("HOME")); err != nil {
 		return err
 	}
@@ -459,7 +459,7 @@ func crewmateAngelCommand(args []string) error {
 	if _, err := captainInputDisplay(*inputDisplay, *allowUserDisplay); err != nil {
 		return err
 	}
-	return runAngelCrewmateWithDisplay(context.Background(), *mailbox, *state, *notes, watcher, *osInput || *inputDisplay != "", *inputDisplay, *allowUserDisplay)
+	return runAngelCrewmateWithDisplay(ctx, *mailbox, *state, *notes, watcher, *osInput || *inputDisplay != "", *inputDisplay, *allowUserDisplay)
 }
 func newAngelCrewmateClaude(mailbox, state, notes string, osInput ...bool) (*voiceClaude, error) {
 	allow := len(osInput) > 0 && osInput[0]

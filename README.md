@@ -95,14 +95,14 @@ Pass `--input-display :2` to `explorer`, `explorer-mcp`, and `crewmate --angel` 
 
 `agent-bridge game-supervisor` checks the StarRupture process and Crewmate mod heartbeat. If the game is absent, it writes `autostart.flag` to the mod mailbox and launches `steam steam://rungameid/1631270`, then waits up to five minutes for a heartbeat. Repeated failures back off to 30 minutes. It never sends OS keyboard or mouse input or raises a window. The mod handles Continue and character selection in-game. `agent-bridge game-supervisor status` prints `<state>/game-supervisor/status.json`.
 
-Install the three user units after installing `agent-bridge` at `~/.local/bin/agent-bridge`:
+Install the game supervisor and explorer user units after installing `agent-bridge` at `~/.local/bin/agent-bridge`:
 
 ```sh
 mkdir -p ~/.config/systemd/user
-cp packaging/agent-bridge-{game-supervisor,explorer,crewmate}.service ~/.config/systemd/user/
+cp packaging/agent-bridge-{game-supervisor,explorer}.service ~/.config/systemd/user/
 systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 systemctl --user daemon-reload
-systemctl --user enable --now agent-bridge-game-supervisor.service agent-bridge-explorer.service agent-bridge-crewmate.service
+systemctl --user enable --now agent-bridge-game-supervisor.service agent-bridge-explorer.service
 ```
 
 The units restart continuously, including after a clean exit. Pause game launches with `mkdir -p ~/.local/state/agent-bridge/game-supervisor && touch ~/.local/state/agent-bridge/game-supervisor/paused`; resume with `rm ~/.local/state/agent-bridge/game-supervisor/paused`. The existing mailbox `captain.stop` also prevents launching. A stale heartbeat while the game runs adds an `[actions-needed]` note; the supervisor does not terminate the game unless started with `--kill-hung`.
@@ -111,12 +111,13 @@ The game uses whatever GPU it wants. To pin it to a card under Proton, set `DXVK
 
 ## Crewmate channel (StarRupture)
 
+Only a running `agent-bridge captain` can start a Crewmate EPM. Captain starts and stops it automatically, with the same mailbox and notes. It uses the `claude-deep` profile and appears as a child job in `agent-bridge list`. To start it manually for a running Captain, pass `--parent-job ID` or set `AGENT_BRIDGE_CAPTAIN_JOB=ID`; other parents are refused.
 
 `agent-bridge crewmate` connects the StarRupture UE4SS Crewmate mod's file mailbox to a separate Claude Code session. The default mailbox is `~/.steam/debian-installation/steamapps/common/StarRupture/StarRupture/Binaries/Win64/ue4ss/Mods/Crewmate/mailbox/`; `--mailbox DIR` overrides it. The bridge waits if the game or mailbox is absent. It begins at the end of `say.jsonl`, so old utterances are not replayed. Each new `crew <text>` console line receives a `thinking…` status and then a reply or fixed error in `reply.jsonl`. Use `--notes PATH` to share a different Captain notes file.
 
 By default Claude sees read-only game and explorer monitoring tools: `game_state`, `player_state`, `inventory`, `hotbar`, `containers`, `quests`, `objectives`, `bindings`, `drone_state`, `nearby`, `find`, `inspect`, `snapshot`, `game_notes`, `explorer_status`, and `map_query`. `objectives` (also in `explorer-mcp`) reads the visible quest HUD and needs Crewmate mod 0.10.0. Game read tools send allowlisted requests to the game and wait up to five seconds. `snapshot` reads cached state and `game_notes` reads shared learned facts from the Captain notes file, optionally filtering lines with `query` and `limit`; output is capped at 16 KB. Built-in file, shell, and web tools are disabled. The Claude session ID is stored privately at `~/.local/state/agent-bridge/crewmate/claude-session-id` (override the state root with `--state-dir DIR`). The journal records turn events and fixed failure labels without player or reply text.
 
-Start `agent-bridge crewmate --angel` to enable `explorer_pause`, `explorer_resume`, `explorer_run_routine`, `explorer_set_mode`, `explorer_list_routines`, `hotbar`, `hotbar_assign`, and `hotbar_use`. Angel mode tells the crewmate to pause the explorer before acting, resume afterward, and tell the player what it did. Routine commands are recorded with `by: "crewmate"`. The optional user unit is `packaging/agent-bridge-crewmate.service`. Install it under `~/.config/systemd/user/`, reload systemd, and enable it when you want the channel available after login. Check it with `systemctl --user status agent-bridge-crewmate.service` and `journalctl --user -u agent-bridge-crewmate.service`.
+Captain starts the Crewmate EPM with `--angel --watch`, enabling `explorer_pause`, `explorer_resume`, `explorer_run_routine`, `explorer_set_mode`, `explorer_list_routines`, `hotbar`, `hotbar_assign`, and `hotbar_use`. Angel mode tells the crewmate to pause the explorer before acting, resume afterward, and tell the player what it did. Routine commands are recorded with `by: "crewmate"`. The old standalone `agent-bridge-crewmate.service` unit must be disabled and removed from `~/.config/systemd/user/` if previously installed; Captain now owns this child process.
 
 **Watch mode.** `agent-bridge crewmate --angel --watch [--watch-every 5m]` monitors the explorer locally and starts a Claude turn only on a trigger. It follows new lines in `<state>/explorer/routines.jsonl` and the notes file (old entries are skipped) and, every 30 s, reads explorer status from the control socket and the mailbox `state.json`.
 
@@ -135,6 +136,7 @@ Watch turns wait in the same serial queue as player messages and use their own C
 
 ## Captain (StarRupture autoplay)
 
+Captain registers a running job for its lifetime and launches the Crewmate EPM child by default. Use `--no-crewmate` to skip the child. `ask_crewmate` uses their shared mailbox.
 `agent-bridge captain` runs a Claude session that observes and plays StarRupture. Use `--goal TEXT`, `--goal-file PATH` (re-read each turn, falling back to `--goal`), `--turns N` (0 means unlimited), `--mailbox DIR`, `--notes PATH`, `--interval DURATION` (default 5s), and `--state-dir DIR`. It stops at the turn limit, on SIGTERM, or when `captain.stop` appears in the mailbox. Each turn's final log line appears in game chat as `[captain]`. A usage limit stops the loop.
 
 Captain sees only its MCP tools: the crewmate read tools, bounded game actions (`move`, `move_to`, `turn`, `look_at`, `jump`, `stop`, `action_status`), `wait` (up to 30 seconds), a game-window screenshot, guarded key/mouse input, `ask_crewmate`, and `note`. Keys default to a 120 ms hold. Each turn includes the newest 40 notes lines, capped at 6 KB. Crewmate answers Captain questions through its own Claude session, separate from the human conversation. Captain notes default to `~/.local/state/agent-bridge/captain/notes.md`; the Captain session ID lives beside them. The optional `packaging/agent-bridge-captain.service` unit is not enabled by default.

@@ -43,6 +43,57 @@ func TestCrewmateTailStartPartialAndShrink(t *testing.T) {
 	}
 }
 
+func TestCrewmateRequiresLiveCaptain(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	if err := crewmateEntry(nil); err == nil || !strings.Contains(err.Error(), "only a running Captain") {
+		t.Fatalf("missing parent: %v", err)
+	}
+	for _, tc := range []struct{ role, status, start string }{
+		{"epm", "running", processStart(os.Getpid())},
+		{"captain", "completed", processStart(os.Getpid())},
+		{"captain", "running", "stale-start"},
+	} {
+		j := Job{ID: "parent", Agent: "claude", Role: tc.role, Status: tc.status, WorkerPID: os.Getpid(), WorkerStart: tc.start}
+		dir, _ := jobDir(j.ID)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJob(j); err != nil {
+			t.Fatal(err)
+		}
+		if err := crewmateEntry([]string{"--parent-job", j.ID}); err == nil || !strings.Contains(err.Error(), "only a running Captain") {
+			t.Fatalf("%s/%s/%s: %v", tc.role, tc.status, tc.start, err)
+		}
+	}
+	parent := Job{ID: "parent", Agent: "claude", Role: "captain", Status: "running", WorkerPID: os.Getpid(), WorkerStart: processStart(os.Getpid())}
+	if err := writeJob(parent); err != nil {
+		t.Fatal(err)
+	}
+	oldCwd, _ := os.Getwd()
+	defer os.Chdir(oldCwd)
+	err := crewmateEntry([]string{"--parent-job", parent.ID, "--invalid"})
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		t.Fatalf("live parent did not reach command: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(state, "jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("jobs: %v", entries)
+	}
+	for _, entry := range entries {
+		if entry.Name() == "parent" {
+			continue
+		}
+		j, err := readJob(entry.Name())
+		if err != nil || j.Role != "crewmate" || j.Profile != "claude-deep" || j.SpawnedBy == nil || j.SpawnedBy.AgentID != parent.ID || j.Status != "failed" {
+			t.Fatalf("crewmate job: %+v %v", j, err)
+		}
+	}
+}
+
 func TestCrewmateSayFlowAndClaudePolicy(t *testing.T) {
 	logDir, stateDir := fakeClaude(t, "ok")
 	mailbox := t.TempDir()
@@ -75,6 +126,13 @@ func TestCrewmateSayFlowAndClaudePolicy(t *testing.T) {
 		}
 	}
 	args := readLog(t, logDir, "args1")
+	profiles, err := loadProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(args, "--model\n"+profiles["claude-deep"].Model+"\n") {
+		t.Fatalf("crewmate model is not claude-deep: %q", args)
+	}
 	if got := strings.TrimSpace(readLog(t, logDir, "cwd1")); got != filepath.Join(stateDir, "crewmate") {
 		t.Fatalf("runner cwd %q", got)
 	}

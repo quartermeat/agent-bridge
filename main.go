@@ -164,12 +164,7 @@ func run(args []string) error {
 	case "voice-log":
 		return voiceLogCommand(args[1:])
 	case "crewmate":
-		for _, arg := range args[1:] {
-			if arg == "--angel" {
-				return crewmateAngelCommand(args[1:])
-			}
-		}
-		return crewmateCommand(args[1:])
+		return crewmateEntry(args[1:])
 	case "crewmate-mcp":
 		// Hidden: launched by Claude Code for read-only StarRupture tools.
 		return crewmateMCPCommand(args[1:])
@@ -326,6 +321,9 @@ func start(args []string) error {
 	}
 	*agent = canonicalAgent(*agent)
 	*role = startRole(*agent, *role)
+	if *role == "crewmate" {
+		return errors.New("only a running Captain can start a Crewmate EPM; use agent-bridge captain")
+	}
 	if err := validAgentRoleFB(*agent, *role, *fallbackFor); err != nil {
 		return err
 	}
@@ -416,7 +414,7 @@ func start(args []string) error {
 	var spawner *Spawner
 	if *parentJob != "" {
 		parent, e := readJob(*parentJob)
-		if e != nil || parent.Status != "running" || (parent.Agent != "claude" && parent.Agent != "carl" && parent.Agent != "ollama") || parent.Role != "epm" || !alive(parent.WorkerPID, parent.WorkerStart) {
+		if e != nil || parent.Status != "running" || (parent.Agent != "claude" && parent.Agent != "carl" && parent.Agent != "ollama") || (parent.Role != "epm" && parent.Role != "crewmate") || !alive(parent.WorkerPID, parent.WorkerStart) {
 			return errors.New("parent job is not a running EPM")
 		}
 		spawner = &Spawner{AgentID: parent.ID, Provider: parent.Agent, SessionID: parent.SessionID}
