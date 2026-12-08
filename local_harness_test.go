@@ -20,6 +20,34 @@ import (
 	"time"
 )
 
+func TestValidateHarnessModel(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var data struct{ Model string }
+		if r.URL.Path != "/api/show" || r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&data) != nil {
+			t.Error("unexpected model lookup")
+			w.WriteHeader(400)
+			return
+		}
+		if data.Model != "alias" {
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	fakeOllama(t, server.Client().Transport.RoundTrip)
+	models := []string{"gemma4:26b"}
+	for _, name := range []string{models[0], "alias"} {
+		if err := validateHarnessModel(context.Background(), server.URL, name, models); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := validateHarnessModel(context.Background(), server.URL, "gemma4:20b", models)
+	if calls != 2 || !errors.Is(err, errHarnessModelMissing) || !strings.Contains(err.Error(), models[0]) {
+		t.Fatalf("lookups=%d, error=%v", calls, err)
+	}
+}
+
 func harnessTestCall(s *harnessSession, ctx context.Context, name string, args map[string]string) string {
 	b, _ := json.Marshal(args)
 	c := harnessCall{}

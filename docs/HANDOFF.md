@@ -1,5 +1,10 @@
 # Agent bridge handoff
 
+## v0.64.1 Model selection
+
+Carl checks the model before opening a session and before switching with `/model NAME`. A missing selection lists installed names. Ollama resolves aliases via its metadata endpoint. A rejected switch preserves chat history and the current model. If a model disappears during a chat, the failed turn stays in the performance log and the session returns to ready with recovery instructions. The EPM handled this localized fix directly to avoid worker setup time.
+
+
 ## v0.64.0 Owner-first relay intake
 
 The relay now contacts the owner, then offers the request to existing available EPMs. If nobody takes it, local Carl owns planning and supervised worker dispatch. BOE means basis of estimate and SOW means statement of work. Two isolated bridge workers implemented the routing and commissioning pieces while the EPM integrated delivery, local scope and verification. [Operating commands and handoff timing](RELAY.md#who-takes-a-new-request)

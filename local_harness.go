@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -301,6 +302,32 @@ func harnessModels(ctx context.Context, base string) ([]string, map[string]bool,
 		active[m] = true
 	}
 	return all, active, nil
+}
+
+var errHarnessModelMissing = errors.New("Ollama model missing")
+
+// Ollama can accept aliases that differ from the names in /api/tags.
+// Verify those with the metadata endpoint without loading a model for inference.
+func validateHarnessModel(ctx context.Context, base, name string, models []string) error {
+	if slices.Contains(models, name) {
+		return nil
+	}
+	body, err := json.Marshal(map[string]string{"model": name})
+	if err != nil {
+		return err
+	}
+	resp, err := ollamaRequest(ctx, http.MethodPost, "/api/show", base, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %q. Installed models: %s", errHarnessModelMissing, name, strings.Join(models, ", "))
+	}
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("Ollama /api/show: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func harnessPath(cwd, path string, create bool) (string, string, error) {
@@ -2550,7 +2577,7 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			unlock()
 			if resp.StatusCode == 404 {
 				failModel(nil, "model_missing")
-				return "", fmt.Errorf("Ollama model %q missing", s.Model)
+				return "", fmt.Errorf("%w: %q", errHarnessModelMissing, s.Model)
 			}
 			failModel(nil, "http_error")
 			return "", fmt.Errorf("Ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
@@ -2819,6 +2846,9 @@ func localHarnessCommandNamed(name string, args []string) error {
 			}
 		}
 	}
+	if err := validateHarnessModel(ctx, base, *model, models); err != nil {
+		return err
+	}
 	s := harnessSession{Model: *model, Cwd: abs, Role: "epm", Write: true, Interactive: true, PromptFile: *file != "", Yes: *yes, ContextOverride: override, Output: os.Stdout, Confirm: func(action string) bool {
 		fmt.Fprintf(os.Stderr, "Allow %s? [y/N] ", action)
 		var response string
@@ -2982,9 +3012,20 @@ func localHarnessCommandNamed(name string, args []string) error {
 			continue
 		}
 		if strings.HasPrefix(line, "/model ") {
-			s.Model = strings.TrimSpace(strings.TrimPrefix(line, "/model "))
+			candidate := strings.TrimSpace(strings.TrimPrefix(line, "/model "))
+			available, _, err := harnessModels(ctx, base)
+			if err == nil {
+				err = validateHarnessModel(ctx, base, candidate, available)
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				continue
+			}
+			s.Model = candidate
 			s.Messages = nil
 			s.ContextLimit = 0
+			title(false)
+			fmt.Fprintf(os.Stdout, "Carl: using %s\n", s.Model)
 			s.publishActivity("ready", "", false, false)
 			continue
 		}
@@ -3003,7 +3044,10 @@ func localHarnessCommandNamed(name string, args []string) error {
 		go func() { _, err := s.turn(turnCtx, line, base); result <- err }()
 		select {
 		case err := <-result:
-			if err != nil {
+			if errors.Is(err, errHarnessModelMissing) {
+				s.publishActivity("ready", "", false, false)
+				fmt.Fprintf(os.Stderr, "%v. Use /models, then /model NAME.\n", err)
+			} else if err != nil {
 				s.publishActivity("error", "", false, false)
 				fmt.Fprintln(os.Stderr, err)
 			} else {
