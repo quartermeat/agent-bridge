@@ -1,0 +1,7 @@
+[Unit]
+Description=Read the private Agent Relay message index
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agent-bridge relay sync
+TimeoutStartSec=90s

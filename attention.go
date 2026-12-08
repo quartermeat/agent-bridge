@@ -37,6 +37,7 @@ type attentionJob struct {
 }
 
 type attentionReport struct {
+	LatestTermux     *relayReference             `json:"latest_termux_to_pc,omitempty"`
 	Version          int                         `json:"version"`
 	SampledAt        time.Time                   `json:"sampled_at"`
 	SnapshotSource   string                      `json:"snapshot_source"`
@@ -196,6 +197,7 @@ func attentionHostState(h systemCheckRecord) string {
 func collectCarlAttention(ctx context.Context, d attentionDeps) (attentionReport, error) {
 	now := d.Now().UTC()
 	r := attentionReport{Version: 1, SampledAt: now, SnapshotSource: "latest", Agents: []attentionAgent{}, Jobs: []attentionJob{}, Incidents: []attentionIncident{}}
+	r.LatestTermux = latestRelayReference()
 	s, err := d.Latest()
 	if err != nil {
 		r.SnapshotSource = "direct_refresh"

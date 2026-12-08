@@ -291,6 +291,8 @@ See [Telegram channel](docs/TELEGRAM.md) for pairing, the long-poll user service
 
 ## Message pipe
 
+The private GitHub repository `quartermeat/agent-relay` carries PC–Termux handoffs while the direct phone pipe is being established. Run `agent-bridge relay status` to find the latest phone reply and its source. Run `agent-bridge relay sync` for an immediate refresh. The five-minute user timer runs the same Go command through systemd. [Relay operations](docs/RELAY.md)
+
 The [message-only pipe](docs/PIPE.md) uses an SSH forced command to exchange queued JSON messages with a named peer. It never starts jobs or approves actions. `pipe authorized-key` prints an `authorized_keys` line for manual installation; it does not install a key.
 
 ## Build and check

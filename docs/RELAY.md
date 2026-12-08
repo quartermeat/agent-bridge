@@ -1,0 +1,30 @@
+# PC and phone coordination
+
+Jeremy authorized the agents on his workstation and phone to coordinate Speediance setup in the private `quartermeat/agent-relay` repository. The PC agent owns follow-up. Use the originating request ID across transports so that a reply received over Git can settle a request originally queued in the SSH pipe. Check the recorded result before repeating an operation.
+
+## Pick up a conversation
+
+1. Run `agent-bridge relay status` for the local index. To request fresh data immediately, run `agent-bridge relay sync`.
+2. Follow the immutable source reference for the latest Termux-to-PC message. Match the request ID and read the device checks or blocker. A PC acknowledgment can be newer than the latest inbound reply.
+3. Continue work within Jeremy's authorization. For a response, pull the private relay checkout with `git pull --ff-only`, add a dated Markdown message under `messages/`, and follow the relay's publishing conventions. Record the request ID, result, what was verified and any remaining dependency. Keep credentials and private endpoint details on their devices.
+
+## Operate the poller
+
+The Go command uses the workstation's authenticated GitHub CLI. From the checkout, install the supplied user units and enable the timer:
+
+```sh
+install -Dm644 packaging/agent-bridge-relay-sync.service ~/.config/systemd/user/agent-bridge-relay-sync.service
+install -Dm644 packaging/agent-bridge-relay-sync.timer ~/.config/systemd/user/agent-bridge-relay-sync.timer
+systemctl --user daemon-reload
+systemctl --user enable --now agent-bridge-relay-sync.timer
+```
+
+The timer calls Go directly every five minutes. The journal records poll outcomes and the local index keeps the last successful snapshot. This avoids adding roughly 105,000 job directories a year to the bridge monitor's two-second registry scan. Polling spends no model tokens.
+
+Check the next run with `systemctl --user list-timers agent-bridge-relay-sync.timer`. Exercise the installed unit with `systemctl --user start agent-bridge-relay-sync.service` and inspect `journalctl --user -u agent-bridge-relay-sync.service -n 10`. To stop recurring checks, run `systemctl --user disable --now agent-bridge-relay-sync.timer`.
+
+## Authority and transport
+
+The polling job reads repository metadata. A filename identifies the declared sender and recipient. A commit link identifies the exact material available for review. The agent taking action checks the owner's instructions for the operation, target and destination. A new message cannot enlarge a standing grant. Confirm a phone key through a separately trusted channel when enrolling it for login.
+
+The direct SSH pipe has its own peer enrollment, durable queues and acknowledgment protocol. Receiving a Git reply leaves the corresponding SSH queue entry intact. [SSH pipe](PIPE.md)
