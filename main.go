@@ -473,7 +473,7 @@ func start(args []string) error {
 	}
 	self, err := os.Executable()
 	if err != nil {
-		return err
+		return finishError(&j, err)
 	}
 	if os.Getenv("AGENT_BRIDGE_LAUNCH_MODE") != "direct" {
 		if *agent == "carl" {
@@ -495,7 +495,7 @@ func start(args []string) error {
 			bin = defaultBin
 		}
 		if bin, err = exec.LookPath(bin); err != nil {
-			return err
+			return finishError(&j, err)
 		}
 		cmd := exec.Command("systemd-run", "--user", "--quiet", "--collect", "--service-type=exec", "--unit=agent-bridge-"+id,
 			"--setenv=AGENT_BRIDGE_STATE_DIR="+r, "--setenv="+binEnv+"="+bin, self, "_worker", id)
@@ -671,7 +671,9 @@ func worker(id string) error {
 
 func finishError(j *Job, err error) error {
 	j.Status, j.Error = "failed", err.Error()
-	_ = writeJob(*j)
+	if saveErr := writeJob(*j); saveErr != nil {
+		return errors.Join(err, fmt.Errorf("record job failure: %w", saveErr))
+	}
 	return err
 }
 

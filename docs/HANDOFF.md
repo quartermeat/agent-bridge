@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v0.62.1 Carl's stuck observability job
+
+The December 7 hourly check at 21:00 Eastern was healthy. Carl still reported a stuck November 29 observability job. Issue AB-027 identifies a missing Claude executable. The launcher had written its queued record before looking up the executable, and returned the error without updating that record. Bridge launches now record a terminal failure and its cause when executable lookup fails. The regression test exercises the normal start path.
+
+Job `20261129T205257-2360514` completed the same fallback assignment and v0.35.0 shipped it. The original `20261129T205240-2359506` had no worker and its systemd unit was absent. The EPM handled this small fix directly to avoid worker setup time. Running `python3 docs/tasks/retire-observability-fallback.py` as the workstation owner saved the original private record beside the job as `job.before-retirement.json` and marked that launch stopped with the replacement ID. A fresh `carl attention` returned zero incidents. The running interactive session logged the resolution at 21:05 Eastern on its next attention poll. The hourly timer and two-second bridge monitor remain active.
+
 ## v0.62.0 Shared PC and phone task status
 
 The PC commissioned three EPMs for the December 7 relay request. PC-local Carl replied `ready` on `gemma4:26b`, job `20261208T014523-152901`. The canonical JSON in the private relay records the original request, EPM jobs, ownership and task states. The sync checks repository identity and private visibility before it reads each snapshot. Carl can read the local status index, and repeated claims resolve to the original PC job. The phone must report its readback and complete the authenticated SSH acceptance check. [Shared status and privacy checks](RELAY.md)

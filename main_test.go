@@ -283,6 +283,30 @@ func TestClaudeJobViolationAuditIgnoresPreexisting(t *testing.T) {
 	}
 }
 
+func TestStartMissingProviderRecordsFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", dir)
+	t.Setenv("AGENT_BRIDGE_LAUNCH_MODE", "systemd")
+	missing := filepath.Join(dir, "missing-claude")
+	t.Setenv("AGENT_BRIDGE_CLAUDE_BIN", missing)
+	prompt := filepath.Join(dir, "prompt")
+	if err := os.WriteFile(prompt, []byte("Check readiness."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := start([]string{"--agent", "claude", "--cwd", dir, "--prompt-file", prompt})
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("unexpected launch error: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "jobs"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("job directories = %v, err = %v", entries, err)
+	}
+	j, err := readJob(entries[0].Name())
+	if err != nil || j.Status != "failed" || !strings.Contains(j.Error, missing) || j.WorkerPID != 0 {
+		t.Fatalf("job = %+v, err = %v", j, err)
+	}
+}
+
 func TestStartRole(t *testing.T) {
 	for _, tt := range []struct {
 		agent, role, want string
