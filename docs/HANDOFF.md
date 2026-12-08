@@ -1,5 +1,12 @@
 # Agent bridge handoff
 
+## v0.64.0 Owner-first relay intake
+
+The relay now contacts the owner, then offers the request to existing available EPMs. If nobody takes it, local Carl owns planning and supervised worker dispatch. BOE means basis of estimate and SOW means statement of work. Two isolated bridge workers implemented the routing and commissioning pieces while the EPM integrated delivery, local scope and verification. [Operating commands and handoff timing](RELAY.md#who-takes-a-new-request)
+
+An isolated CLI exercise used a fixture GitHub transport and model and the actual bridge and launcher. The owner read the request and supplied project scope, an existing EPM passed, and the fallback wrote its design package. The launcher started the requested child in a separate Git worktree, where the child wrote its review. Both jobs completed and polling again returned the original job ID. The full Go suite, targeted relay tests and vet passed. This verifies orchestration independently of model quality.
+
+
 ## v0.63.0 Crewmate EPM
 
 Captain now registers its lifetime as a job and starts a `claude-deep` Crewmate EPM child on the shared mailbox and notes. Standalone crewmate starts are refused; `--no-crewmate` keeps the old Captain-only flow. Disable and remove any previously installed standalone crewmate user service.

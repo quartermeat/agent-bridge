@@ -38,6 +38,7 @@ type SourceStatus struct {
 }
 
 type AgentUsage struct {
+	RelayOffers   []string     `json:"relay_offers,omitempty"`
 	ID            string       `json:"id"`
 	Provider      string       `json:"provider"`
 	Name          string       `json:"name"`
@@ -236,6 +237,7 @@ func collectSnapshot() (Snapshot, error) {
 		}
 		classifyAgent(&s.Agents[i], s.Jobs)
 	}
+	attachRelayOffers(&s)
 	collectGPU(&s)
 	for _, model := range s.LocalModels {
 		found := false

@@ -2,6 +2,16 @@
 
 Jeremy authorized the agents on his workstation and phone to coordinate Speediance setup in the private `quartermeat/agent-relay` repository. The PC agent owns follow-up. Use the originating request ID across transports so that a reply received over Git can settle a request originally queued in the SSH pipe. Check the recorded result before repeating an operation.
 
+## Who takes a new request
+
+The workstation's five-minute sync applies the owner-first policy to new Termux-to-PC messages. It preserves the message ID, original commit and blob. The first sync establishes a baseline. Previously indexed conversations stay available for review.
+
+1. The owner receives a desktop notification and a private inbox entry. Run `agent-bridge relay inbox` to see receipts and `agent-bridge relay read ID` to read the verified original. Use `agent-bridge relay take ID` to handle it or `agent-bridge relay pass ID` to delegate. To supply project scope and delegate in one step, run `agent-bridge relay brief ID /absolute/project` and enter the scope on stdin. End input with Ctrl-D. The project must be a Git checkout under `~/work`. The CLI remains available if desktop notifications are unavailable.
+2. After a pass or five minutes without an answer, the next poll offers the ticket to an available EPM. Each recipient sees request IDs under `agents[].relay_offers` in `agent-bridge latest` and `snapshot`. Carl also exposes them in his attention context. EPMs using the bridge should check their row at startup and between tasks. Review the original and the local brief, then use `agent-bridge relay take ID EPM_ID` or `agent-bridge relay pass ID EPM_ID`. A busy EPM is skipped. Each offer has five minutes before the next eligible EPM can receive it. This is a polling inbox for existing sessions. Sessions running an older client can use the freshly installed CLI immediately. Inline Carl attention notices require a session running this release. A receipt records who actually accepted.
+3. When the available EPMs are exhausted, the relay starts a local Carl EPM. `relay inbox` records its job ID for `agent-bridge show JOB_ID`. Its private job directory holds the original message, the local assignment, and `docs/commission.md`. Carl estimates effort and uncertainty, writes the statement of work, connects requirements to acceptance checks, and gathers design inputs. For actionable work it requests a design worker through the existing launcher. A local brief can direct implementation workers to its project. Status-only messages need no implementation. The EPM records worker IDs, verification, and unresolved decisions. A fallback job receipt records commissioning. Its result and child jobs show what actually finished.
+
+Each stage advances on a poll, so a skipped poll can extend a five-minute window. The original message is input data. The local brief supplies project authority. The existing launcher governs worktree isolation, approvals and job lineage. Inspect `last_error` in the inbox or the sync journal if delivery fails. The next successful sync retries against the same ticket and job identity.
+
 ## Pick up a conversation
 
 1. Run `agent-bridge relay status` for the local index. To request fresh data immediately, run `agent-bridge relay sync`.

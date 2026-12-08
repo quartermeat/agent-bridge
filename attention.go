@@ -26,9 +26,10 @@ type attentionIncident struct {
 }
 
 type attentionAgent struct {
-	ID       string `json:"id"`
-	Provider string `json:"provider"`
-	State    string `json:"state"`
+	RelayOffers []string `json:"relay_offers,omitempty"`
+	ID          string   `json:"id"`
+	Provider    string   `json:"provider"`
+	State       string   `json:"state"`
 }
 
 type attentionJob struct {
@@ -231,7 +232,13 @@ func collectCarlAttention(ctx context.Context, d attentionDeps) (attentionReport
 			default:
 				provider = "unknown"
 			}
-			r.Agents = append(r.Agents, attentionAgent{ID: a.ID, Provider: provider, State: state})
+			var offers []string
+			for _, id := range a.RelayOffers {
+				if relayTicketPattern.MatchString(id) && len(offers) < 8 {
+					offers = append(offers, id)
+				}
+			}
+			r.Agents = append(r.Agents, attentionAgent{ID: a.ID, Provider: provider, State: state, RelayOffers: offers})
 			kind, action := "", ""
 			switch state {
 			case "approval_required", "awaiting_confirmation":

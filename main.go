@@ -417,6 +417,9 @@ func start(args []string) error {
 		if e != nil || parent.Status != "running" || (parent.Agent != "claude" && parent.Agent != "carl" && parent.Agent != "ollama") || (parent.Role != "epm" && parent.Role != "crewmate") || !alive(parent.WorkerPID, parent.WorkerStart) {
 			return errors.New("parent job is not a running EPM")
 		}
+		if *agent == "carl" && *modelName == "" && parent.Agent == "carl" && strings.HasPrefix(parent.Name, "relay-intake-") {
+			profile.Model = parent.Model
+		}
 		spawner = &Spawner{AgentID: parent.ID, Provider: parent.Agent, SessionID: parent.SessionID}
 	} else {
 		spawner, err = resolveSpawner(*spawnedBy)

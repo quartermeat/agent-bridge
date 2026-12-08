@@ -30,6 +30,7 @@ type relayMessage struct {
 }
 
 type relayState struct {
+	inbound       []relayMessage // full incoming tree for routing before truncating the public history
 	IndexVersion  int            `json:"index_version,omitempty"`
 	Shared        *relayShared   `json:"shared_status,omitempty"`
 	SharedURL     string         `json:"shared_status_url,omitempty"`
@@ -140,11 +141,25 @@ func (s relayState) inboundReference() *relayReference {
 }
 
 func relayCommand(args []string, out io.Writer) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "inbox", "take", "pass":
+			return relayIntakeCommand(args, out)
+		case "brief":
+			if len(args) == 3 {
+				return relayOwnerBrief(args[1], args[2], os.Stdin, out)
+			}
+		case "read":
+			if len(args) == 2 {
+				return relayIntakeReadMessage(args[1], out)
+			}
+		}
+	}
 	if len(args) == 3 && args[0] == "claim" {
 		return relayClaim(args[1], args[2], out)
 	}
 	if len(args) != 1 || (args[0] != "sync" && args[0] != "status") {
-		return errors.New("usage: agent-bridge relay sync|status|claim REQUEST NAME")
+		return errors.New("usage: agent-bridge relay sync|status|inbox|brief ID REPO|read ID|take ID [EPM_ID]|pass ID [EPM_ID]|claim REQUEST NAME")
 	}
 	path, err := relayStatePath()
 	if err != nil {
@@ -174,6 +189,7 @@ func relayCommand(args []string, out io.Writer) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
+		previous := s
 		next, pollErr := pollRelay(ctx, s, relayAPI)
 		now := time.Now().UTC()
 		if pollErr != nil {
@@ -184,6 +200,11 @@ func relayCommand(args []string, out io.Writer) error {
 			s.Error = ""
 		}
 		s.CheckedAt = now
+		if pollErr == nil {
+			if err := relayIntakeTick(s, &previous, os.Stderr); err != nil {
+				return err
+			}
+		}
 		if err := saveRelayState(path, s); err != nil {
 			return err
 		}
@@ -224,10 +245,10 @@ func relayAPI(ctx context.Context, endpoint string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context, string) ([]byte, error)) (relayState, error) {
+func relayCheckPrivate(ctx context.Context, fetch func(context.Context, string) ([]byte, error)) error {
 	meta, err := fetch(ctx, "")
 	if err != nil {
-		return prev, err
+		return err
 	}
 	var repo struct {
 		FullName   string `json:"full_name"`
@@ -235,7 +256,14 @@ func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context,
 		Visibility string
 	}
 	if json.Unmarshal(meta, &repo) != nil || repo.FullName != relayRepository || !repo.Private || repo.Visibility != "private" {
-		return prev, errors.New("GitHub relay repository privacy could not be verified")
+		return errors.New("GitHub relay repository privacy could not be verified")
+	}
+	return nil
+}
+
+func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context, string) ([]byte, error)) (relayState, error) {
+	if err := relayCheckPrivate(ctx, fetch); err != nil {
+		return prev, err
 	}
 	var ref struct{ Object struct{ SHA string } }
 	b, err := fetch(ctx, "git/ref/heads/main")
@@ -289,6 +317,9 @@ func pollRelay(ctx context.Context, prev relayState, fetch func(context.Context,
 		}
 		m := relayMessage{Path: e.Path, From: parts[3], To: parts[4], Blob: e.SHA, URL: "https://github.com/" + relayRepository + "/blob/" + commit + "/" + e.Path}
 		s.Messages = append(s.Messages, m)
+		if m.From == "termux" && m.To == "pc" {
+			s.inbound = append(s.inbound, m)
+		}
 		if m.From == "termux" && m.To == "pc" && (s.LatestInbound == nil || m.Path > s.LatestInbound.Path) {
 			s.LatestInbound = &m
 		}
