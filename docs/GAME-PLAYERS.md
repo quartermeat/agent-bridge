@@ -38,6 +38,36 @@ This is a convergence plan, not a rewrite. Both games keep working at every step
   and recovery path uses it.
 - **Camera follows the crewmate** in each game's live view.
 
+## Owner decisions (2026-12-07): Captain, Explorer, Crewmate EPM
+
+These supersede the 2026-11-30 bullet that made Explorer a subrole of
+Crewmate. The trigger was the Factorio run: biters destroyed the power plant on
+Dec 6, the local pilots kept hand-feeding unpowered machines, and nobody
+escalated for a day.
+
+| Role | Is | Owns | Does not |
+| --- | --- | --- | --- |
+| **Explorer** | Scripted, deterministic player per game | Routine play, cheap and fast | Call an LLM |
+| **Captain** | The LLM plugin that controls the game | Making Explorer good enough to solve the problem. Its output is knowledge: `.md` playbooks/notes and database updates (routines, map, ledger, policy tables) that Explorer runs from | Grind chores by hand as a substitute for teaching Explorer |
+| **Crewmate EPM** | New EPM role, Claude Opus (`claude-deep`), fixed | Answers the owner about game state; turns owner intent into direction for Captain; escalates blockers; spawns and reviews coding workers for plugin/Explorer gaps | Exist without a Captain |
+
+Rules:
+
+- **Only Captain spawns a Crewmate EPM.** The bridge refuses role `crewmate`
+  unless `spawned_by` is a live Captain job. No session promotes itself.
+- **One shared role for both games.** Game specifics stay in the per-game
+  plugin.
+- **Model is fixed** to `claude-deep`; Captain cannot downgrade it. If Claude has
+  no capacity, the role waits and reports; it does not fall back silently.
+- **Replaces today's crewmate slot:** the StarRupture `agent-bridge crewmate`
+  channel and the Factorio Mate/chat companion. Captain's `ask_crewmate` routes
+  to it.
+- **It is an EPM** under `~/AGENTS.md`: coding workers via the normal task and
+  report specs; Captain decides what Explorer adopts.
+- **Loop:** owner ⇄ Crewmate EPM → Captain → `.md` + database → Explorer → game.
+  Explorer failures flow back up as Captain gaps; gaps Captain cannot close
+  with knowledge become Crewmate EPM coding jobs.
+
 ## Target shape
 
 One `agent-bridge` game layer with a small adapter per game:
