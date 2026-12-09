@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +19,9 @@ import (
 )
 
 type Job struct {
-	PhoneLaunchSHA256 string `json:"phone_launch_sha256,omitempty"`
+	PhoneLaunchSHA256 string       `json:"phone_launch_sha256,omitempty"`
+	PhoneProfile      phoneProfile `json:"phone_profile,omitempty"`
+	NetworkDisabled   bool         `json:"network_disabled,omitempty"`
 
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
@@ -490,6 +493,7 @@ func startJob(args []string, reservedID string) error {
 	j := Job{ID: id, Name: *name, Agent: *agent, Role: *role, Profile: profile.Name, ProfileSelection: &selection, Model: profile.Model, Effort: profile.Effort, TimeLimit: profile.TimeLimit.String(), Depth: depth, SpawnedBy: spawner, FallbackFor: *fallbackFor, Cwd: abs, Sandbox: sandbox, Launcher: launcher, Status: "queued", CreatedAt: time.Now().UTC(), EventsPath: filepath.Join(dir, "events.jsonl"), StderrPath: filepath.Join(dir, "stderr.log"), ResultPath: filepath.Join(dir, "result.txt"), ContextFiles: contextFiles}
 	if reservedID != "" {
 		j.PhoneLaunchSHA256 = fmt.Sprintf("%x", sha256.Sum256(prompt))
+		j.PhoneProfile, _ = parsePhoneProfile(prompt)
 	}
 	if err := writeJob(j); err != nil {
 		return err
@@ -551,7 +555,7 @@ func startJob(args []string, reservedID string) error {
 }
 
 func worker(id string) error {
-	if strings.HasPrefix(id, phoneJobPrefix) {
+	if strings.HasPrefix(id, phoneJobPrefix) || strings.HasPrefix(id, phoneCoderChildPrefix) {
 		return withPhoneWorker(id, runWorker)
 	}
 	return runWorker(id)
@@ -580,6 +584,17 @@ func runWorker(id string) error {
 		return finishError(&j, err)
 	}
 	defer stdin.Close()
+	phoneChild := strings.HasPrefix(j.ID, phoneCoderChildPrefix)
+	if phoneChild {
+		prompt, readErr := io.ReadAll(io.LimitReader(stdin, 1<<20+1))
+		if readErr != nil || len(prompt) > 1<<20 || fmt.Sprintf("%x", sha256.Sum256(prompt)) != j.PhoneLaunchSHA256 ||
+			j.SpawnedBy == nil || j.SpawnedBy.AgentID != phoneJobPrefix+strings.TrimPrefix(j.ID, phoneCoderChildPrefix) {
+			return finishError(&j, errors.New("signed phone child prompt or parent mismatch"))
+		}
+		if _, err := stdin.Seek(0, io.SeekStart); err != nil {
+			return finishError(&j, err)
+		}
+	}
 	events, err := os.OpenFile(j.EventsPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return finishError(&j, err)
@@ -603,7 +618,15 @@ func runWorker(id string) error {
 		if strings.HasPrefix(j.ID, phoneJobPrefix) && fmt.Sprintf("%x", sha256.Sum256(prompt)) != j.PhoneLaunchSHA256 {
 			return finishError(&j, errors.New("signed phone prompt digest mismatch"))
 		}
-		err = runOllamaJob(&j, prompt, events, stderr)
+		profile, parseErr := parsePhoneProfile(prompt)
+		if strings.HasPrefix(j.ID, phoneJobPrefix) && parseErr != nil {
+			return finishError(&j, parseErr)
+		}
+		if strings.HasPrefix(j.ID, phoneJobPrefix) && (profile == phoneRelayReaderProfile || profile == phoneCoderProfile) {
+			err = runConfinedPhoneJob(&j, profile, events)
+		} else {
+			err = runOllamaJob(&j, prompt, events, stderr)
+		}
 		if strings.HasPrefix(j.ID, phoneJobPrefix) && err != nil && (j.Status == "running" || j.Status == "starting") {
 			return finishError(&j, err)
 		}
@@ -639,14 +662,33 @@ func runWorker(id string) error {
 		if bin == "" {
 			bin = "codex"
 		}
-		args := []string{"exec", "--json", "--sandbox", j.Sandbox, "--cd", j.Cwd, "--output-last-message", j.ResultPath}
-		if j.Model != "" {
-			args = append(args, "-m", j.Model, "-c", "model_reasoning_effort="+j.Effort)
+		if strings.HasPrefix(j.ID, phoneCoderChildPrefix) {
+			cmd, err = phoneCodexCommand(j, bin)
+			if err != nil {
+				return finishError(&j, err)
+			}
+		} else {
+			args := []string{"exec", "--json", "--sandbox", j.Sandbox, "--cd", j.Cwd, "--output-last-message", j.ResultPath}
+			if j.NetworkDisabled {
+				args = append(args, "-c", "sandbox_workspace_write.network_access=false")
+			}
+			if j.Model != "" {
+				args = append(args, "-m", j.Model, "-c", "model_reasoning_effort="+j.Effort)
+			}
+			cmd = exec.Command(bin, append(args, "-")...)
 		}
-		cmd = exec.Command(bin, append(args, "-")...)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, events, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if phoneChild {
+		if err := sendPhoneChildStage(j, "coder_started"); err != nil {
+			return finishError(&j, err)
+		}
+		// Linux ties Pdeathsig to the creating thread.
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL
+	}
 	if err := cmd.Start(); err != nil {
 		return finishError(&j, err)
 	}
@@ -656,6 +698,13 @@ func runWorker(id string) error {
 	if err := writeJob(j); err != nil {
 		syscall.Kill(-j.CodexPID, syscall.SIGTERM)
 		return err
+	}
+	if phoneChild {
+		if e := sendPhoneChildStage(j, "running"); e != nil {
+			_ = syscall.Kill(-j.CodexPID, syscall.SIGKILL)
+			_ = cmd.Wait()
+			return finishError(&j, e)
+		}
 	}
 	limit, _ := time.ParseDuration(j.TimeLimit)
 	var timedOut bool
@@ -676,6 +725,11 @@ func runWorker(id string) error {
 		}
 	} else {
 		err = cmd.Wait()
+	}
+	if phoneChild && err == nil {
+		if e := extractPhoneCoderResult(j); e != nil {
+			return finishError(&j, e)
+		}
 	}
 	if j.Agent == "claude" {
 		if e := extractClaudeResult(j.EventsPath, j.ResultPath); e != nil && err == nil {

@@ -75,7 +75,20 @@ jq -cn --slurpfile envelope envelope.json --rawfile payload prompt.txt \
 
 The PC accepts one JSON object, up to 64 KiB (16 KiB for the SSH pipe body). The outer object accepts only the exact keys shown. An omitted envelope produces an unsigned receipt. Empty payloads and NUL characters are rejected. The PC verifies the enrolled P-256 signature, fixed target `pc`, action `start`, time window and SHA-256 before creating a claim.
 
-A text payload runs one tool-free Carl EPM turn under the station's `ollama-epm` profile. A payload beginning with a JSON object selects a typed profile. The only structured profile is `{"kind":"phone-commission-v1","brief":"Prepare an estimate and requirements for …"}`. The signed kind binds the private output location `auth/requests/<request_uuid>/docs/commission.md`. The bridge saves the model's completed Markdown at that fixed path. Both profiles forbid shell, filesystem tools, approvals, delegation, and user-selected model, path, or launcher arguments.
+A text payload runs one tool-free Carl EPM turn under the station's `ollama-epm` profile. For a written commission, sign `{"kind":"phone-commission-v1","brief":"Prepare an estimate and requirements for …"}`. The bridge saves the completed Markdown at `auth/requests/<request_uuid>/docs/commission.md`.
+
+### Signed relay and coder requests
+
+Choose one payload and sign its exact bytes using the commands above. For each new launch, generate a fresh request UUID. Keep the envelope and payload together when retrying a delivery.
+
+| Payload | Action |
+| --- | --- |
+| `{"kind":"relay-reader-v1"}` | Start Carl with read access to recent Termux relay metadata, pending relay intake, and the named phone peer's pending pipe metadata. |
+| `{"kind":"carl-epm-coder-v1","task":"fizzbuzz-cli-v1"}` | Start Carl to supervise one Codex worker in a fresh Git repository. The worker builds a FizzBuzz CLI with unit tests. |
+
+For the FizzBuzz run, look for the parent and child IDs in the phone pipe, followed by a running update and a final report. Check the final status, check results and changed files. An admission receipt confirms the PC accepted a launch request. The final report records how the work ended.
+
+These two profiles report to commissioning thread `5e2f8a41-9c3d-4b7e-a6f0-1d8c2b9e7a53`. The `signed_request_id` field identifies the individual launch. The reader reports unavailable data explicitly and keeps message bodies private. The coder uses a new local repository for each launch. The PC checks its source files in a separate networkless environment before sending Carl the results to summarize.
 
 The receipt contains `reason` and, when available, `request_id`, `op_id`, and `job_id`. Success returns `launched`. A valid retry returns `replayed` with the original registry ID. A fresh operation signing the same request, key and payload reuses the same ID. A changed signer or payload for that request yields `request_conflict`. An independent `auth verify` consumes an operation without launching it; it must not be used as a preflight for a real launch.
 

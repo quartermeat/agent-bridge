@@ -88,40 +88,72 @@ func phoneWire(body []byte) (launchEnvelope, []byte, bool, string) {
 	return e, []byte(payload), true, ""
 }
 
+type phoneProfile string
+
+const (
+	phonePlainProfile       phoneProfile = "plain"
+	phoneCommissionProfile  phoneProfile = "phone-commission-v1"
+	phoneRelayReaderProfile phoneProfile = "relay-reader-v1"
+	phoneCoderProfile       phoneProfile = "carl-epm-coder-v1"
+)
+
 // Every structured payload is a typed profile. The ordinary text profile never
 // interprets YAML, CLI flags or task directives as launch options.
-func phonePayloadProfile(payload []byte) (commission bool, err error) {
+func parsePhoneProfile(payload []byte) (phoneProfile, error) {
 	raw := bytes.TrimSpace(payload)
 	if len(raw) == 0 {
-		return false, errors.New("empty prompt")
+		return "", errors.New("empty prompt")
 	}
 	if raw[0] != '{' {
-		return false, nil
-	}
-	var req struct {
-		Kind  string `json:"kind"`
-		Brief string `json:"brief"`
+		return phonePlainProfile, nil
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
-	if err := d.Decode(&req); err != nil || d.Decode(new(any)) != io.EOF || req.Kind != "phone-commission-v1" || strings.TrimSpace(req.Brief) == "" {
-		return false, errors.New("invalid commission")
+	open, err := d.Token()
+	if err != nil || open != json.Delim('{') || !utf8.Valid(raw) {
+		return "", errors.New("invalid profile")
 	}
-	d = json.NewDecoder(bytes.NewReader(raw))
-	_, _ = d.Token()
 	seen := map[string]bool{}
+	values := map[string]string{}
 	for d.More() {
 		key, err := d.Token()
 		field, ok := key.(string)
-		if err != nil || !ok || seen[field] || (field != "brief" && field != "kind") {
-			return false, errors.New("invalid commission fields")
+		if err != nil || !ok || seen[field] || (field != "brief" && field != "kind" && field != "task") {
+			return "", errors.New("invalid profile fields")
 		}
 		seen[field] = true
 		var value string
 		if err := d.Decode(&value); err != nil {
-			return false, err
+			return "", err
+		}
+		values[field] = value
+	}
+	if close, err := d.Token(); err != nil || close != json.Delim('}') {
+		return "", errors.New("invalid profile")
+	}
+	var extra any
+	if d.Decode(&extra) != io.EOF {
+		return "", errors.New("trailing profile data")
+	}
+	switch phoneProfile(values["kind"]) {
+	case phoneCommissionProfile:
+		if len(seen) == 2 && strings.TrimSpace(values["brief"]) != "" {
+			return phoneCommissionProfile, nil
+		}
+	case phoneRelayReaderProfile:
+		if len(seen) == 1 {
+			return phoneRelayReaderProfile, nil
+		}
+	case phoneCoderProfile:
+		if len(seen) == 2 && values["task"] == "fizzbuzz-cli-v1" {
+			return phoneCoderProfile, nil
 		}
 	}
-	return true, nil
+	return "", errors.New("invalid profile")
+}
+
+func phonePayloadProfile(payload []byte) (bool, error) {
+	p, err := parsePhoneProfile(payload)
+	return p == phoneCommissionProfile, err
 }
 
 func phoneLaunch(body []byte) (phoneLaunchReceipt, bool, error) {
@@ -307,7 +339,7 @@ func launchClaimedPhoneJob(dir string, e launchEnvelope, payload []byte, start p
 		r.Reason = "store_error"
 		return errors.New("phone job registry mismatch")
 	}
-	if r.Reason == "replayed" && j.Status == "queued" {
+	if r.Reason == "replayed" && phoneNeedsResume(j) {
 		if err := phoneResume(j); err != nil {
 			r.Reason = "launch_failed"
 			return errors.New("phone job recovery failed")
@@ -325,6 +357,14 @@ func launchClaimedPhoneJob(dir string, e launchEnvelope, payload []byte, start p
 func matchesPhoneJob(j Job, dir string, c phoneClaim) bool {
 	id := phoneJobPrefix + c.Request
 	return j.ID == id && j.Name == id && j.Agent == "carl" && j.Role == "epm" && j.Sandbox == "read-only" && j.Cwd == filepath.Join(dir, "requests", c.Request) && j.PhoneLaunchSHA256 == c.Digest
+}
+
+func phoneNeedsResume(j Job) bool {
+	if j.Status == "queued" {
+		return true
+	}
+	return (j.PhoneProfile == phoneRelayReaderProfile || j.PhoneProfile == phoneCoderProfile) &&
+		(j.Status == "starting" || j.Status == "running") && !alive(j.WorkerPID, j.WorkerStart)
 }
 
 func phoneDispatchConfirmed(dir string, c phoneClaim) (bool, error) {
@@ -366,7 +406,7 @@ func phoneExpiredReplay(dir string, e launchEnvelope, r *phoneLaunchReceipt) err
 	if !matchesPhoneJob(j, dir, c) {
 		return errors.New("phone job registry mismatch")
 	}
-	if j.Status == "queued" && !confirmed {
+	if phoneNeedsResume(j) && !confirmed {
 		return nil
 	}
 	r.Reason = "replayed"
@@ -384,13 +424,20 @@ func dispatchPhoneWorker(j Job) error {
 		return err
 	}
 	if j.Launcher == "direct" {
+		dispatchDir := j.Cwd
+		if strings.HasPrefix(j.ID, phoneCoderChildPrefix) {
+			dispatchDir, err = jobDir(j.ID)
+			if err != nil {
+				return err
+			}
+		}
 		// A queued job can outlive its unit/session. Reuse a live direct
 		// dispatch when its PID and kernel start time still match.
 		var pending struct {
 			PID   int
 			Start string
 		}
-		b, readErr := os.ReadFile(filepath.Join(j.Cwd, "direct-dispatch.json"))
+		b, readErr := os.ReadFile(filepath.Join(dispatchDir, "direct-dispatch.json"))
 		if readErr == nil {
 			if err := json.Unmarshal(b, &pending); err != nil {
 				return err
@@ -408,7 +455,7 @@ func dispatchPhoneWorker(j Job) error {
 		}
 		pending.PID = cmd.Process.Pid
 		pending.Start = processStart(pending.PID)
-		err = authSave(j.Cwd, "direct-dispatch.json", pending)
+		err = authSave(dispatchDir, "direct-dispatch.json", pending)
 		releaseErr := cmd.Process.Release()
 		if err != nil {
 			return err
@@ -487,7 +534,7 @@ func withPhoneWorker(id string, run func(string) error) error {
 	if err != nil {
 		return err
 	}
-	if j.Status != "queued" {
+	if !phoneNeedsResume(j) {
 		return nil
 	}
 	return run(id)

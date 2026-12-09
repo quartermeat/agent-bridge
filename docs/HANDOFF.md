@@ -1,5 +1,13 @@
 # Agent bridge handoff
 
+## v0.66.0 Signed relay-reader and supervised coder
+
+The PC admits two additional signed payloads through the existing phone SSH and Git relay entry points. The relay reader gives Carl bounded metadata for recent inbound relay messages, pending relay tickets and the phone's pipe inbox. The coder profile gives Carl one fixed FizzBuzz assignment and a single Codex child in a new private Git repository. The child can write its workspace. Its shell has no network. The bridge checks the three generated Go files in separate Bubblewrap namespaces and compares the CLI's output against the expected fifteen lines.
+
+Request `5e2f8a41-9c3d-4b7e-a6f0-1d8c2b9e7a53` identifies the communications thread. Each new launch uses its own signed UUID. The phone receives parent and child IDs, progress and a final disposition. See the [signed launch protocol](SIGNED-LAUNCH.md) for both payloads and the signing command.
+
+The host checks used temporary keys and isolated state. Device acceptance uses the enrolled Android key and requires the owner's fingerprint. For a terminal pipe delivery failure, inspect the parent job's local result and delivery error before retrying. A supervisor timeout can leave stale child status. Inspect process identity before acting on that record.
+
 ## v0.65.0 Signed phone job launches
 
 The PC uses the enrolled P-256 signing key to admit handset jobs from the restricted SSH pipe and the private Git relay. Both use the same durable request and operation records. Text payloads request one tool-free Carl response. A signed commission brief can produce a private Markdown document. A prior unsigned relay ticket, local review annotation, or retransmission cannot commission an additional worker. Local workstation jobs retain their own authority.
