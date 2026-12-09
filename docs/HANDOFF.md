@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v0.65.0 Signed phone job launches
+
+The PC uses the enrolled P-256 signing key to admit handset jobs from the restricted SSH pipe and the private Git relay. Both use the same durable request and operation records. Text payloads request one tool-free Carl response. A signed commission brief can produce a private Markdown document. A prior unsigned relay ticket, local review annotation, or retransmission cannot commission an additional worker. Local workstation jobs retain their own authority.
+
+Use the [signing and retry protocol](SIGNED-LAUNCH.md) for exact bytes and transport receipts. The PC can verify an enrolled public-key signature. Android controls fingerprint prompting and Keystore policy. A live test requires a fresh handset signature.
+
 ## v0.64.4 Remote Carl commission requests
 
 Inbound relay commissions use writable EPM jobs with shell commands explicitly excluded. Carl now receives instructions for reading the local assignment, supervising workers and writing owned documents. The task detail carries the commission-specific requirements. The launcher checks dispatch authorization, and the harness enforces document ownership.

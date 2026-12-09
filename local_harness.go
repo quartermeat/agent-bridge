@@ -61,6 +61,8 @@ type harnessMessage struct {
 	ToolName  string        `json:"tool_name,omitempty"`
 }
 type harnessSession struct {
+	PhoneCommission         bool
+	PhonePrompt             bool
 	RelayAssignment         *relayAssignment
 	Model, Cwd, Role, JobID string
 	Task                    *taskSignals  // only a bridge job with a task v1 envelope
@@ -126,6 +128,12 @@ const harnessCoderSystem = `Your name is Carl. You are the assigned coding worke
 func (s *harnessSession) coderJob() bool { return s.JobID != "" && s.Role == "coder" }
 
 func (s *harnessSession) systemPrompt() string {
+	if s.PhoneCommission {
+		return "You are Carl, the supervising EPM. Write the commissioned Markdown document from the signed JSON brief. Include an estimate, statement of work, requirements, design inputs, assumptions, risks, acceptance checks and unresolved decisions as relevant. The bridge saves your final response to docs/commission.md. Use only the supplied brief. You have no tools or delegation permissions."
+	}
+	if s.PhonePrompt {
+		return "You are Carl. Answer the signed phone prompt using only the supplied text. You have no tools or delegation permissions."
+	}
 	if s.coderJob() {
 		return harnessCoderSystem
 	}
@@ -247,6 +255,9 @@ func (s *harnessSession) forbidsCommands() bool {
 }
 
 func (s *harnessSession) tools() []map[string]any {
+	if s.PhonePrompt {
+		return nil
+	}
 	all := harnessTools()
 	forbidCommands, coderJob, bridgeJob := s.forbidsCommands(), s.coderJob(), s.JobID != ""
 	filtered := make([]map[string]any, 0, len(all))
@@ -1897,6 +1908,15 @@ func spawnYAMLList(key string, items []string) string {
 }
 
 func (s *harnessSession) spawnAgent(a map[string]string) string {
+	if relayRegistryID.MatchString(s.JobID) || strings.HasPrefix(s.JobID, phoneJobPrefix) {
+		j, err := readJob(s.JobID)
+		if err != nil {
+			return "error: unable to verify requester job"
+		}
+		if err := relayCheckDelegation(j); err != nil {
+			return "error: " + err.Error()
+		}
+	}
 	if s.Role != "epm" {
 		return "error: only an EPM may spawn"
 	}
@@ -2057,6 +2077,9 @@ func (s *harnessSession) spawnAgent(a map[string]string) string {
 }
 
 func (s *harnessSession) executeTool(ctx context.Context, c harnessCall) string {
+	if s.PhonePrompt {
+		return "error: tools unavailable for signed phone prompts"
+	}
 	if c.Function.Name == "check_attention" && (!s.Interactive || s.PromptFile || s.JobID != "" || s.Role != "epm") {
 		return "error: check_attention is available only in interactive EPM sessions"
 	}
@@ -3095,7 +3118,13 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	s := harnessSession{Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events, Warnings: stderr}
+	s := harnessSession{PhonePrompt: strings.HasPrefix(j.ID, phoneJobPrefix), Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events, Warnings: stderr}
+	if s.PhonePrompt {
+		s.PhoneCommission, err = phonePayloadProfile(prompt)
+		if err != nil {
+			return err
+		}
+	}
 	if j.Role == "epm" && j.SpawnedBy != nil {
 		if parent, err := readJob(j.SpawnedBy.AgentID); err == nil && parent.Agent == "carl" && strings.HasPrefix(parent.Name, "relay-intake-") {
 			s.RelayAssignment = &relayAssignment{reviewOnly: true}
@@ -3119,7 +3148,7 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 		}
 	}
 
-	if strings.TrimSpace(strings.SplitN(string(prompt), "\n", 2)[0]) == "task: v1" {
+	if !s.PhonePrompt && strings.TrimSpace(strings.SplitN(string(prompt), "\n", 2)[0]) == "task: v1" {
 		signals := parseTaskSignals(prompt)
 		s.Task = &signals
 	}
@@ -3145,6 +3174,17 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 	} else {
 		if e := os.WriteFile(j.ResultPath, []byte(result), 0600); e != nil {
 			return e
+		}
+		if s.PhoneCommission {
+			if strings.TrimSpace(result) == "" {
+				return errors.New("empty commission document")
+			}
+			if err := os.MkdirAll(filepath.Join(j.Cwd, "docs"), 0700); err != nil {
+				return err
+			}
+			if err := relayCommissionInput(filepath.Join(j.Cwd, "docs", "commission.md"), []byte(result)); err != nil {
+				return err
+			}
 		}
 		j.Status = "completed"
 		if s.Task != nil {

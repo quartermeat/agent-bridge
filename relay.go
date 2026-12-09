@@ -159,7 +159,7 @@ func relayCommand(args []string, out io.Writer) error {
 		return relayClaim(args[1], args[2], out)
 	}
 	if len(args) != 1 || (args[0] != "sync" && args[0] != "status") {
-		return errors.New("usage: agent-bridge relay sync|status|inbox|brief ID REPO|read ID|take ID [EPM_ID]|pass ID [EPM_ID]|claim REQUEST NAME")
+		return errors.New("usage: agent-bridge relay sync|status|inbox|brief ID REPO|read ID|take ID|pass ID|claim REQUEST NAME")
 	}
 	path, err := relayStatePath()
 	if err != nil {

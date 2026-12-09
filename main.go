@@ -18,6 +18,8 @@ import (
 )
 
 type Job struct {
+	PhoneLaunchSHA256 string `json:"phone_launch_sha256,omitempty"`
+
 	ID               string            `json:"id"`
 	Name             string            `json:"name"`
 	Provider         string            `json:"provider,omitempty"`
@@ -103,9 +105,11 @@ func runAs(executable string, args []string) error {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agent-bridge start|nudge|request|request-status|launcher|local-model|local-queue|schedule|telegram|relay|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain|explorer|game-supervisor|explorer-mcp|captain-overlay|input|input-guard")
+		return errors.New("usage: agent-bridge start|auth|nudge|request|request-status|launcher|local-model|local-queue|schedule|telegram|relay|pipe|approvals|approve|deny|ask|list|show|wait|ack|stop|snapshot|latest|watch|daemon|speak|voice|voice-log|crewmate|captain|explorer|game-supervisor|explorer-mcp|captain-overlay|input|input-guard")
 	}
 	switch args[0] {
+	case "auth":
+		return authCommand(args[1:])
 	case "start":
 		return start(args[1:])
 	case "nudge":
@@ -301,6 +305,10 @@ func startRole(agent, role string) string {
 }
 
 func start(args []string) error {
+	return startJob(args, "")
+}
+
+func startJob(args []string, reservedID string) error {
 	f := flag.NewFlagSet("start", flag.ContinueOnError)
 	cwd := f.String("cwd", "", "Git worktree or project directory")
 	name := f.String("name", "", "Short job label")
@@ -318,6 +326,11 @@ func start(args []string) error {
 	contextWork := f.Bool("context-work", false, "Allow work-sensitive context selected by --context")
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	if invoking := ancestorJob(os.Getppid()); invoking != nil {
+		if err := relayCheckDelegation(*invoking); err != nil {
+			return err
+		}
 	}
 	*agent = canonicalAgent(*agent)
 	*role = startRole(*agent, *role)
@@ -417,11 +430,11 @@ func start(args []string) error {
 		if e != nil || parent.Status != "running" || (parent.Agent != "claude" && parent.Agent != "carl" && parent.Agent != "ollama") || (parent.Role != "epm" && parent.Role != "crewmate") || !alive(parent.WorkerPID, parent.WorkerStart) {
 			return errors.New("parent job is not a running EPM")
 		}
-		if *agent == "carl" && *modelName == "" && parent.Agent == "carl" && strings.HasPrefix(parent.Name, "relay-intake-") {
-			profile.Model = parent.Model
+		if err := relayCheckDelegation(parent); err != nil {
+			return err
 		}
 		spawner = &Spawner{AgentID: parent.ID, Provider: parent.Agent, SessionID: parent.SessionID}
-	} else {
+	} else if reservedID == "" {
 		spawner, err = resolveSpawner(*spawnedBy)
 		if err != nil {
 			return err
@@ -435,8 +448,14 @@ func start(args []string) error {
 		return err
 	}
 	id := fmt.Sprintf("%s-%d", time.Now().UTC().Format("20060102T150405"), os.Getpid())
-	dir, _ := jobDir(id)
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if reservedID != "" {
+		id = reservedID
+	}
+	dir, err := jobDir(id)
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0700); err != nil && !(reservedID != "" && os.IsExist(err)) {
 		return err
 	}
 	contextFiles, err := copyContext(dir, selected)
@@ -469,8 +488,17 @@ func start(args []string) error {
 		depth = parent.Depth + 1
 	}
 	j := Job{ID: id, Name: *name, Agent: *agent, Role: *role, Profile: profile.Name, ProfileSelection: &selection, Model: profile.Model, Effort: profile.Effort, TimeLimit: profile.TimeLimit.String(), Depth: depth, SpawnedBy: spawner, FallbackFor: *fallbackFor, Cwd: abs, Sandbox: sandbox, Launcher: launcher, Status: "queued", CreatedAt: time.Now().UTC(), EventsPath: filepath.Join(dir, "events.jsonl"), StderrPath: filepath.Join(dir, "stderr.log"), ResultPath: filepath.Join(dir, "result.txt"), ContextFiles: contextFiles}
+	if reservedID != "" {
+		j.PhoneLaunchSHA256 = fmt.Sprintf("%x", sha256.Sum256(prompt))
+	}
 	if err := writeJob(j); err != nil {
 		return err
+	}
+	if reservedID != "" {
+		if err := syncPhoneJob(dir); err != nil {
+			return err
+		}
+		return dispatchPhoneWorker(j)
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -523,6 +551,12 @@ func start(args []string) error {
 }
 
 func worker(id string) error {
+	if strings.HasPrefix(id, phoneJobPrefix) {
+		return withPhoneWorker(id, runWorker)
+	}
+	return runWorker(id)
+}
+func runWorker(id string) error {
 	syscall.Umask(0077)
 	j, err := readJob(id)
 	if err != nil {
@@ -534,6 +568,11 @@ func worker(id string) error {
 	j.Status = "starting"
 	if err := writeJob(j); err != nil {
 		return err
+	}
+	if strings.HasPrefix(id, phoneJobPrefix) {
+		if err := syncPhoneJob(dir); err != nil {
+			return err
+		}
 	}
 	defer os.Remove(filepath.Join(dir, "prompt.txt"))
 	stdin, err := os.Open(filepath.Join(dir, "prompt.txt"))
@@ -561,7 +600,13 @@ func worker(id string) error {
 		if err != nil {
 			return finishError(&j, err)
 		}
+		if strings.HasPrefix(j.ID, phoneJobPrefix) && fmt.Sprintf("%x", sha256.Sum256(prompt)) != j.PhoneLaunchSHA256 {
+			return finishError(&j, errors.New("signed phone prompt digest mismatch"))
+		}
 		err = runOllamaJob(&j, prompt, events, stderr)
+		if strings.HasPrefix(j.ID, phoneJobPrefix) && err != nil && (j.Status == "running" || j.Status == "starting") {
+			return finishError(&j, err)
+		}
 		if j.Role == "epm" {
 			if auditErr := auditClaudeJob(&j); auditErr != nil {
 				j.Status = "failed"

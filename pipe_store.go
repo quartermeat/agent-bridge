@@ -368,7 +368,7 @@ func pipeExecuteAs(peer, from string, req pipeRequest, remote bool) (any, string
 	for i := range req.IDs {
 		req.IDs[i] = pipeNormalizeID(req.IDs[i])
 	}
-	return pipeWithLock(func(d string) (any, string) {
+	response, code := pipeWithLock(func(d string) (any, string) {
 		s, err := pipeLoad(d)
 		if err != nil {
 			return nil, "state_error"
@@ -452,6 +452,58 @@ func pipeExecuteAs(peer, from string, req pipeRequest, remote bool) (any, string
 		}
 		return response, code
 	})
+	if code != "" || !remote || peer != "phone" || req.Op != "send" {
+		return response, code
+	}
+	result := response.(map[string]any)
+	receipt, _ := result["receipt"].(*relayPhoneReceipt)
+	if receipt == nil {
+		var err error
+		receipt, err = relayPhoneDispatch("pipe", req.ID, []byte(req.Body))
+		if err != nil {
+			if receipt != nil {
+				if code := relayPhoneQueue(peer, *receipt); code != "" {
+					return nil, code
+				}
+				return nil, receipt.Reason
+			}
+			return nil, "state_error"
+		}
+		if receipt == nil {
+			return result, ""
+		}
+		// Persist the winning receipt before attempting its return delivery.
+		// Simultaneous retries may see a core replay after the first admission.
+		saved, code := pipeWithLock(func(d string) (any, string) {
+			state, err := pipeLoad(d)
+			if err != nil {
+				return nil, "state_error"
+			}
+			key := peer + ":in:" + peer + ":" + req.ID
+			record, ok := state.Dedupe[key]
+			if !ok {
+				return nil, "state_error"
+			}
+			if record.Receipt != nil {
+				return record.Receipt, ""
+			}
+			record.Receipt = receipt
+			state.Dedupe[key] = record
+			if err := pipeSave(d, state); err != nil {
+				return nil, "state_error"
+			}
+			return receipt, ""
+		})
+		if code != "" {
+			return nil, code
+		}
+		receipt = saved.(*relayPhoneReceipt)
+	}
+	if code := relayPhoneQueue(peer, *receipt); code != "" {
+		return nil, code
+	}
+	result["receipt"] = receipt
+	return result, ""
 }
 
 func pipeSend(s *pipeState, q *pipeQueues, peer, from string, req pipeRequest, remote bool, now time.Time) (any, string, bool) {
@@ -483,7 +535,11 @@ func pipeSend(s *pipeState, q *pipeQueues, peer, from string, req pipeRequest, r
 		if old.Hash != hash || old.Target != target {
 			return nil, "id_conflict", false
 		}
-		return map[string]any{"v": 1, "ok": true, "id": req.ID, "duplicate": true}, "", false
+		result := map[string]any{"v": 1, "ok": true, "id": req.ID, "duplicate": true}
+		if old.Receipt != nil {
+			result["receipt"] = old.Receipt
+		}
+		return result, "", false
 	}
 	count := 0
 	for _, record := range s.Dedupe {

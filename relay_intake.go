@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,19 +13,19 @@ import (
 	"time"
 )
 
-const relayIntakeWait = 5 * time.Minute
-
 type relayIntakeTicket struct {
-	LastError string       `json:"last_error,omitempty"`
-	Project   string       `json:"project,omitempty"`
-	Brief     string       `json:"owner_brief,omitempty"`
-	ID        string       `json:"id"`
-	Message   relayMessage `json:"message"`
-	State     string       `json:"state"`
-	Agent     string       `json:"agent,omitempty"`
-	Tried     []string     `json:"tried,omitempty"`
-	Deadline  time.Time    `json:"deadline,omitempty"`
-	JobID     string       `json:"job_id,omitempty"`
+	OwnerReview string             `json:"owner_review,omitempty"`
+	Receipt     *relayPhoneReceipt `json:"receipt,omitempty"`
+	LastError   string             `json:"last_error,omitempty"`
+	Project     string             `json:"project,omitempty"`
+	Brief       string             `json:"owner_brief,omitempty"`
+	ID          string             `json:"id"`
+	Message     relayMessage       `json:"message"`
+	State       string             `json:"state"`
+	Agent       string             `json:"agent,omitempty"`
+	Tried       []string           `json:"tried,omitempty"`
+	Deadline    time.Time          `json:"deadline,omitempty"`
+	JobID       string             `json:"job_id,omitempty"`
 }
 
 type relayIntakeState struct {
@@ -32,18 +33,6 @@ type relayIntakeState struct {
 	Version   int                 `json:"version"`
 	Watermark string              `json:"watermark,omitempty"`
 	Tickets   []relayIntakeTicket `json:"tickets,omitempty"`
-}
-
-type relayIntakeEffects struct {
-	Now        func() time.Time
-	Notify     func(string) error
-	Candidates func() ([]string, error)
-	Offer      func(string, string) error
-	Fallback   func(string, relayMessage) (string, error)
-}
-
-func relayIntakeProduction() relayIntakeEffects {
-	return relayIntakeEffects{time.Now, relayIntakeNotify, relayIntakeCandidates, relayIntakeOffer, relayIntakeFallback}
 }
 
 func relayIntakePath() (string, error) {
@@ -135,10 +124,7 @@ func relayIntakeID(m relayMessage) string {
 
 // Called under the relay sync lock after a successful, validated poll.
 func relayIntakeTick(s relayState, previous *relayState, out io.Writer) error {
-	return relayIntakeTickWith(s, previous, out, relayIntakeProduction())
-}
 
-func relayIntakeTickWith(s relayState, previous *relayState, out io.Writer, fx relayIntakeEffects) error {
 	path, err := relayIntakePath()
 	if err != nil {
 		return err
@@ -192,7 +178,7 @@ func relayIntakeTickWith(s relayState, previous *relayState, out io.Writer, fx r
 			continue
 		}
 		if !known[id] {
-			state.Tickets = append(state.Tickets, relayIntakeTicket{ID: id, Message: m, State: "notify_pending"})
+			state.Tickets = append(state.Tickets, relayIntakeTicket{ID: id, Message: m, State: "received"})
 			known[id] = true
 		}
 
@@ -201,7 +187,7 @@ func relayIntakeTickWith(s relayState, previous *relayState, out io.Writer, fx r
 		return err
 	}
 	for i := range state.Tickets {
-		if err := relayIntakeAdvance(path, &state, i, fx); err != nil {
+		if err := relayIntakeAdvance(path, &state, i); err != nil {
 			fmt.Fprintf(out, "relay intake %s: %v\n", state.Tickets[i].ID, err)
 			state.Tickets[i].LastError = err.Error()
 			if err := relayIntakeSave(path, state); err != nil {
@@ -217,81 +203,54 @@ func relayIntakeTickWith(s relayState, previous *relayState, out io.Writer, fx r
 	return nil
 }
 
-func relayIntakeAdvance(path string, state *relayIntakeState, i int, fx relayIntakeEffects) error {
+func relayIntakeAdvance(path string, state *relayIntakeState, i int) error {
 	t := &state.Tickets[i]
 	switch t.State {
-	case "notify_pending":
-		if err := fx.Notify(t.ID); err != nil {
-			return err
-		}
-		t.State, t.Deadline = "owner_wait", fx.Now().Add(relayIntakeWait)
-		return relayIntakeSave(path, *state)
-	case "owner_wait":
-		if fx.Now().Before(t.Deadline) {
-			return nil
-		}
-		return relayIntakeNext(path, state, i, fx)
-	case "offer_pending":
-		if err := fx.Offer(t.ID, t.Agent); err != nil {
-			return err
-		}
-		t.State, t.Deadline = "offered", fx.Now().Add(relayIntakeWait)
-		return relayIntakeSave(path, *state)
-	case "offered":
-		if fx.Now().Before(t.Deadline) {
-			return nil
-		}
-		t.Tried = append(t.Tried, t.Agent)
-		t.Agent = ""
-		return relayIntakeNext(path, state, i, fx)
-	case "fallback_pending":
-		job, err := fx.Fallback(t.ID, t.Message)
+	case "claimed", "informational", "completed":
+		return nil
+	case "received", "notify_pending", "owner_wait", "offer_pending", "offered", "fallback_pending":
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		body, err := relayCommissionBlob(ctx, t.Message.Blob)
 		if err != nil {
 			return err
 		}
-		if !relayIdentifier.MatchString(job) {
-			return errors.New("fallback returned invalid job ID")
+		receipt, err := relayPhoneDispatch("relay", t.ID, body)
+		if err != nil {
+			if receipt != nil {
+				t.Receipt = receipt
+				if code := relayPhoneQueue("phone", *receipt); code != "" {
+					return errors.New(code)
+				}
+			}
+			return err
 		}
-		t.JobID, t.State = job, "claimed"
-		return relayIntakeSave(path, *state)
-	case "claimed":
-		return nil
-	default:
-		return errors.New("invalid relay intake state")
-	}
-}
-
-func relayIntakeNext(path string, state *relayIntakeState, i int, fx relayIntakeEffects) error {
-	t := &state.Tickets[i]
-	candidates, err := fx.Candidates()
-	if err != nil {
-		return err
-	}
-	sort.Strings(candidates)
-	tried := make(map[string]bool, len(t.Tried))
-	for _, other := range state.Tickets {
-		if other.ID != t.ID && (other.State == "offer_pending" || other.State == "offered" && fx.Now().Before(other.Deadline)) {
-			tried[other.Agent] = true
+		t.Agent = ""
+		if receipt == nil {
+			if err := relayIntakeNotify(t.ID); err != nil {
+				return err
+			}
+			t.State = "informational"
+			return relayIntakeSave(path, *state)
 		}
-	}
-	for _, id := range t.Tried {
-		tried[id] = true
-	}
-	for _, id := range candidates {
-		if !relayIdentifier.MatchString(id) || tried[id] {
-			continue
-		}
-		t.Agent, t.State = id, "offer_pending"
+		t.Receipt = receipt
+		t.JobID = receipt.JobID
+		t.State = "receipt_pending"
 		if err := relayIntakeSave(path, *state); err != nil {
 			return err
 		}
-		return relayIntakeAdvance(path, state, i, fx)
+	case "receipt_pending":
+	default:
+		return errors.New("invalid relay intake state")
 	}
-	t.State = "fallback_pending"
-	if err := relayIntakeSave(path, *state); err != nil {
-		return err
+	if t.Receipt == nil {
+		return errors.New("missing relay receipt")
 	}
-	return relayIntakeAdvance(path, state, i, fx)
+	if code := relayPhoneQueue("phone", *t.Receipt); code != "" {
+		return errors.New(code)
+	}
+	t.State = "completed"
+	return relayIntakeSave(path, *state)
 }
 
 func relayIntakeCommand(args []string, out io.Writer) error {
@@ -312,9 +271,21 @@ func relayIntakeCommand(args []string, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(state.Tickets)
 	}
-	if (len(args) != 2 && len(args) != 3) || (args[0] != "take" && args[0] != "pass") {
-		return errors.New("usage: agent-bridge relay inbox|take ID [EPM_ID]|pass ID [EPM_ID]")
+	if len(args) != 2 || (args[0] != "take" && args[0] != "pass") {
+		return errors.New("only the local owner may record a relay review")
 	}
+	return relayRecordOwnerReview(args[1], out, func(t *relayIntakeTicket) error {
+		if t.OwnerReview != "" {
+			return errors.New("owner review already recorded")
+		}
+		t.OwnerReview = args[0]
+		return nil
+	})
+}
+
+// Owner responses are annotations. They never promote phone text or a brief to
+// an agent assignment, even for old tickets with pending offers or fallbacks.
+func relayRecordOwnerReview(id string, out io.Writer, update func(*relayIntakeTicket) error) error {
 	path, err := relayIntakePath()
 	if err != nil {
 		return err
@@ -330,29 +301,11 @@ func relayIntakeCommand(args []string, out io.Writer) error {
 		}
 		for i := range state.Tickets {
 			t := &state.Tickets[i]
-			if t.ID != args[1] {
+			if t.ID != id {
 				continue
 			}
-			actor := "owner"
-			if len(args) == 3 {
-				actor = args[2]
-				if !relayIdentifier.MatchString(actor) || actor != t.Agent || (t.State != "offered" && t.State != "offer_pending") {
-					return errors.New("EPM is not the current offer recipient")
-				}
-			} else if t.State != "owner_wait" && t.State != "notify_pending" {
-				return errors.New("owner response window has closed")
-			}
-			if args[0] == "take" {
-				if t.State == "claimed" {
-					return errors.New("relay ticket already claimed")
-				}
-				t.State, t.Agent = "claimed", actor
-			} else {
-				if actor != "owner" {
-					t.Tried = append(t.Tried, actor)
-				}
-				t.State, t.Agent = "owner_wait", ""
-				t.Deadline = time.Time{}
+			if err := update(t); err != nil {
+				return err
 			}
 			if err := relayIntakeSave(path, state); err != nil {
 				return err

@@ -549,6 +549,9 @@ func requesterDepth(w requester, s Snapshot) (int, error) {
 		if err != nil {
 			return 0, errors.New("requester job unknown")
 		}
+		if err := relayCheckDelegation(j); err != nil {
+			return 0, err
+		}
 		if j.Status != "running" || !alive(j.WorkerPID, j.WorkerStart) {
 			return 0, errors.New("requester job not running")
 		}

@@ -237,7 +237,6 @@ func collectSnapshot() (Snapshot, error) {
 		}
 		classifyAgent(&s.Agents[i], s.Jobs)
 	}
-	attachRelayOffers(&s)
 	collectGPU(&s)
 	for _, model := range s.LocalModels {
 		found := false

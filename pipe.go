@@ -57,9 +57,10 @@ type pipeMessage struct {
 }
 
 type pipeDedupe struct {
-	Hash   string `json:"hash"`
-	Target string `json:"target"`
-	At     int64  `json:"at"`
+	Receipt *relayPhoneReceipt `json:"receipt,omitempty"`
+	Hash    string             `json:"hash"`
+	Target  string             `json:"target"`
+	At      int64              `json:"at"`
 }
 
 type pipeQueues struct {

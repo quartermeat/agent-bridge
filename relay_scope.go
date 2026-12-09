@@ -1,18 +1,14 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
-	"time"
 )
 
-// A local brief gives the EPM project-specific design inputs even when the
-// owner has time to answer but wants another agent to manage the assignment.
 func relayOwnerBrief(id, repo string, in io.Reader, out io.Writer) error {
 	repo, err := filepath.Abs(repo)
 	if err != nil {
@@ -33,32 +29,9 @@ func relayOwnerBrief(id, repo string, in io.Reader, out io.Writer) error {
 	if brief == "" || len(b) > 8192 {
 		return errors.New("provide 1–8192 bytes of project scope on stdin")
 	}
-	path, err := relayIntakePath()
-	if err != nil {
-		return err
-	}
-	return withModelLock(filepath.Dir(path), func() error {
-		state, err := relayIntakeRead(path)
-		if err != nil {
-			return err
-		}
-		for i := range state.Tickets {
-			t := &state.Tickets[i]
-			if t.ID != id {
-				continue
-			}
-			if t.State != "owner_wait" && t.State != "notify_pending" {
-				return errors.New("owner response window has closed")
-			}
-			t.Brief, t.Project = brief, repo
-			t.State = "owner_wait"
-			t.Deadline = time.Time{}
-			if err := relayIntakeSave(path, state); err != nil {
-				return err
-			}
-			return json.NewEncoder(out).Encode(*t)
-		}
-		return errors.New("unknown relay ticket")
+	return relayRecordOwnerReview(id, out, func(t *relayIntakeTicket) error {
+		t.Brief, t.Project = brief, repo
+		return nil
 	})
 }
 
@@ -66,26 +39,6 @@ type relayAssignment struct {
 	reviewOnly bool
 	Project    string `json:"project,omitempty"`
 	Brief      string `json:"brief,omitempty"`
-}
-
-func relayLocalAssignment(id string) (relayAssignment, error) {
-	path, err := relayIntakePath()
-	if err != nil {
-		return relayAssignment{}, err
-	}
-	state, err := relayIntakeRead(path)
-	if os.IsNotExist(err) {
-		return relayAssignment{}, nil
-	}
-	if err != nil {
-		return relayAssignment{}, err
-	}
-	for _, t := range state.Tickets {
-		if t.ID == id {
-			return relayAssignment{Project: t.Project, Brief: t.Brief}, nil
-		}
-	}
-	return relayAssignment{}, nil
 }
 
 func (s *harnessSession) relayToolScope(name string, a map[string]string) error {
@@ -118,33 +71,45 @@ func (s *harnessSession) relayToolScope(name string, a map[string]string) error 
 			return errors.New("select a worker of this commission")
 		}
 	case "spawn_agent":
-		if a["task_file"] != "" || a["detail"] != "" {
-			return errors.New("use inline worker assignments for relay work")
-		}
-		repo, _, err := harnessPath(s.Cwd, a["repo"], false)
-		if err != nil {
-			return err
-		}
-		if s.RelayAssignment.Project != "" {
-			if repo != s.RelayAssignment.Project {
-				return errors.New("worker repo differs from the local owner brief")
-			}
-			return nil
-		}
-		// Without a selected implementation repo the EPM can still delegate
-		// a design review in an isolated documentation worktree.
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		if repo != filepath.Join(home, "work", "agent-bridge") || a["role"] != "epm" || a["agent"] != "carl" {
-			return errors.New("use a local Carl design worker in ~/work/agent-bridge, or the project in the owner brief")
-		}
-		path := fmt.Sprintf("docs/tasks/%s-design.md", filepath.Base(s.Cwd))
-		a["owns"] = relayList(path)
-		a["avoid"] = relayList("run_command", "commands")
+		return errors.New("phone-originated jobs cannot delegate")
 	}
 	return nil
 }
 
-func relayList(items ...string) string { b, _ := json.Marshal(items); return string(b) }
+// Legacy commission jobs can survive an upgrade, including in the launcher's
+// pending spool. Follow both registry links because the launcher records its
+// own identity in SpawnedBy after preserving the parent in RequestedBy.
+var relayRegistryID = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}-[0-9]+$`)
+
+func relayCheckDelegation(j Job) error {
+	state, err := root()
+	if err != nil {
+		return err
+	}
+	visited := make(map[string]bool)
+	var visit func(Job) error
+	visit = func(job Job) error {
+		if visited[job.ID] {
+			return nil
+		}
+		visited[job.ID] = true
+		if strings.HasPrefix(job.Name, "relay-intake-") && job.Cwd == filepath.Join(state, "relay", "intake", job.Name) ||
+			strings.HasPrefix(job.Name, "phone-launch-") && job.Cwd == filepath.Join(state, "auth", "requests", strings.TrimPrefix(job.Name, "phone-launch-")) {
+			return errors.New("phone-originated jobs cannot delegate")
+		}
+		for _, p := range []*Spawner{job.RequestedBy, job.SpawnedBy} {
+			if p == nil || !relayRegistryID.MatchString(p.AgentID) && !strings.HasPrefix(p.AgentID, phoneJobPrefix) {
+				continue
+			}
+			parent, err := readJob(p.AgentID)
+			if err != nil || parent.ID != p.AgentID {
+				return errors.New("unable to verify parent job")
+			}
+			if err = visit(parent); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return visit(j)
+}
