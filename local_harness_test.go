@@ -20,6 +20,37 @@ import (
 	"time"
 )
 
+func TestReadOnlyBridgeRequest(t *testing.T) {
+	s := harnessSession{JobID: "fixture", Role: "epm"}
+	s.ensureHistory("What project am I working on?")
+	system := s.Messages[0].Content
+	if !strings.Contains(system, harnessReadOnlyEPMSystem) || strings.Contains(system, "run_command") || strings.Contains(system, "Interactive supervision") {
+		t.Fatal("unexpected read-only job instructions")
+	}
+	names := map[string]bool{}
+	for _, tool := range s.tools() {
+		names[tool["function"].(map[string]any)["name"].(string)] = true
+	}
+	for _, name := range []string{"read_file", "list_files", "search", "spawn_agent", "wait_job"} {
+		if !names[name] {
+			t.Errorf("missing %s", name)
+		}
+	}
+	for _, name := range []string{"write_file", "edit_file", "run_command", "request_admin_command", "start_timer"} {
+		if names[name] {
+			t.Errorf("unavailable tool advertised: %s", name)
+		}
+	}
+	s.Task = &taskSignals{}
+	if !strings.Contains(s.systemPrompt(), "report: v2") {
+		t.Fatal("missing structured report instructions")
+	}
+	s.Write = true
+	if s.systemPrompt() != harnessSystem {
+		t.Fatal("unexpected writable EPM prompt")
+	}
+}
+
 func TestValidateHarnessModel(t *testing.T) {
 	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

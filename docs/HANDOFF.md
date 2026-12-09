@@ -1,5 +1,14 @@
 # Agent bridge handoff
 
+## v0.64.3 Read-only Carl bridge requests
+
+On December 8, read-only EPM job `20261209T015138-952373` completed one Ollama request in 63.7 seconds, consuming 1,686 input tokens and producing six output tokens. The event log recorded zero milliseconds waiting for the model lock and zero tool calls. It did not break out model loading or prompt evaluation time.
+
+`agent-bridge start --agent carl --role epm` now sends a shorter system prompt for read-only jobs. It retains the EPM's scope, evidence, delegation and approval rules. Structured tasks still receive the report format. The advertised tools exclude writes, edits and shell commands when the job lacks write access. The runtime continues enforcing permissions on returned tool calls.
+
+A before/after CLI check launched the same readiness prompt into separate private job registries with a local Ollama fixture. Both jobs returned `ready`. Serialized request size fell from 7,460 to 3,116 bytes (58.2%), and the tool list fell from eleven to eight. The writable EPM control measured 7,460 bytes in both builds. Live model latency was not measured. The EPM made this localized change directly because delegation overhead exceeded the implementation time.
+
+
 ## Steinberger notifications on December 8
 
 The watchdog reported a failed repository scan every five minutes. The Git metadata for the three December 7 PC relay worktrees is under `/tmp/speediance-relay-dec07/.git`. Git could read it in the login shell, while the scan service's private temporary directory hid it. The user unit override `~/.config/systemd/user/repo-attention.service.d/relay-worktrees.conf` makes that directory visible with `BindReadOnlyPaths=-/tmp/speediance-relay-dec07/.git`. This relies on the backing checkout continuing to exist. Retire the override when those worktrees are retired or their Git metadata moves.
