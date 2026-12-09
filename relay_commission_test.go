@@ -151,6 +151,11 @@ func TestRelayCommissionCarlHarnessPermissions(t *testing.T) {
 		t.Fatalf("invalid task envelope: %v", signals.Missing)
 	}
 	s := harnessSession{Cwd: cwd, Role: "epm", JobID: "commission-test", Write: true, Task: &signals}
+	system := s.systemPrompt()
+	if !strings.Contains(system, harnessScopedEPMSystem) || !strings.Contains(system, harnessReportFields) {
+		t.Fatal("commission omitted scoped EPM or report instructions")
+	}
+	t.Logf("commission system instruction bytes: %d (previously %d)", len(system), len(harnessSystem))
 	tools := s.tools()
 	found := map[string]bool{}
 	for _, tool := range tools {

@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v0.64.4 Remote Carl commission requests
+
+Inbound relay commissions use writable EPM jobs with shell commands explicitly excluded. Carl now receives instructions for reading the local assignment, supervising workers and writing owned documents. The task detail carries the commission-specific requirements. The launcher checks dispatch authorization, and the harness enforces document ownership.
+
+A two-turn CLI check against a local Ollama fixture used the relay intake directory structure, a synthetic assignment and the commission envelope. Comparing the installed baseline to the release candidate, the initial request fell from 7,604 to 4,267 bytes (44%). After writing the report, the next request fell from 7,811 to 4,474 bytes. Both jobs wrote the expected document and returned report v2. The fixture measures serialized request bytes, not live model speed. The permission test also verifies that a commission cannot overwrite its source. Direct implementation reused the existing task access checks.
+
 ## v0.64.3 Read-only Carl bridge requests
 
 On December 8, read-only EPM job `20261209T015138-952373` completed one Ollama request in 63.7 seconds, consuming 1,686 input tokens and producing six output tokens. The event log recorded zero milliseconds waiting for the model lock and zero tool calls. It did not break out model loading or prompt evaluation time.
@@ -7,7 +13,6 @@ On December 8, read-only EPM job `20261209T015138-952373` completed one Ollama r
 `agent-bridge start --agent carl --role epm` now sends a shorter system prompt for read-only jobs. It retains the EPM's scope, evidence, delegation and approval rules. Structured tasks still receive the report format. The advertised tools exclude writes, edits and shell commands when the job lacks write access. The runtime continues enforcing permissions on returned tool calls.
 
 A before/after CLI check launched the same readiness prompt into separate private job registries with a local Ollama fixture. Both jobs returned `ready`. Serialized request size fell from 7,460 to 3,116 bytes (58.2%), and the tool list fell from eleven to eight. The writable EPM control measured 7,460 bytes in both builds. Live model latency was not measured. The EPM made this localized change directly because delegation overhead exceeded the implementation time.
-
 
 ## Steinberger notifications on December 8
 
