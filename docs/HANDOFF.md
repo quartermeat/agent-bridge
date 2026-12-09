@@ -1,5 +1,12 @@
 # Agent bridge handoff
 
+## Steinberger notifications on December 8
+
+The watchdog reported a failed repository scan every five minutes. The Git metadata for the three December 7 PC relay worktrees is under `/tmp/speediance-relay-dec07/.git`. Git could read it in the login shell, while the scan service's private temporary directory hid it. The user unit override `~/.config/systemd/user/repo-attention.service.d/relay-worktrees.conf` makes that directory visible with `BindReadOnlyPaths=-/tmp/speediance-relay-dec07/.git`. This relies on the backing checkout continuing to exist. Retire the override when those worktrees are retired or their Git metadata moves.
+
+At 20:46 Eastern on December 8 the scan completed across 282 repositories. Both oneshot services exited successfully, both timers were active, and the bridge reported Steinberger healthy. Verify with `agent-bridge latest` (the `steinberger` field) and `systemctl --user show repo-attention.service steinberger-wd.service -p Result`. The EPM handled the host diagnosis directly because checking the live service and notification panel was faster than setting up a worker. KDE accepted 244 close actions on popups matching both the watchdog sender and unhealthy-timer title. A follow-up check found zero matching popups. Plasma Shell crashed and restarted automatically while its notification history was being checked. Its user service and notification D-Bus endpoint recovered. Retention of unrelated history is unverified.
+
+
 ## v0.64.1 Model selection
 
 Carl checks the model before opening a session and before switching with `/model NAME`. A missing selection lists installed names. Ollama resolves aliases via its metadata endpoint. A rejected switch preserves chat history and the current model. If a model disappears during a chat, the failed turn stays in the performance log and the session returns to ready with recovery instructions. The EPM handled this localized fix directly to avoid worker setup time.
