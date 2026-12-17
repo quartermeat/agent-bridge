@@ -12,14 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 var localCompletionCounter atomic.Uint64
-var localModelSerial sync.Mutex
 
 type localActivityRoleKey struct{}
 type localActivityIDKey struct{}
@@ -104,11 +102,19 @@ func ollamaListModels(ctx context.Context, base string) error {
 }
 
 func ollamaCompletion(ctx context.Context, base, model, system, prompt string) (string, TokenUsage, int, string, error) {
-	localModelSerial.Lock()
-	defer localModelSerial.Unlock()
 	role := "completion"
 	if value, ok := ctx.Value(localActivityRoleKey{}).(string); ok && value != "" {
 		role = value
+	}
+	unlock, err := acquireInference(ctx, role)
+	if err != nil {
+		return "", TokenUsage{}, 0, "", err
+	}
+	defer unlock()
+	if role == "dispatcher" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
 	}
 	path, activity, activityErr := localActivityPath(role, model)
 	if destination, ok := ctx.Value(localActivityIDKey{}).(*string); ok && activityErr == nil {

@@ -18,7 +18,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -72,7 +71,6 @@ type modelVerdict struct {
 }
 
 var taskName = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-var launcherModelSerial sync.Mutex
 var errCapWait = errors.New("launcher capacity reached")
 
 func launcherSlotAvailable(s Snapshot, profile string) bool {
@@ -726,17 +724,10 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 	return v, nil
 }
 func modelLaunchVerdict(ctx context.Context, r launchRecord) (modelVerdict, string, error) {
-	launcherModelSerial.Lock()
-	defer launcherModelSerial.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	ctx = context.WithValue(ctx, localActivityRoleKey{}, "dispatcher")
 	localID := ""
 	ctx = context.WithValue(ctx, localActivityIDKey{}, &localID)
 	model := launcherModel()
-	if err := waitForModelLease(ctx); err != nil {
-		return modelVerdict{}, "", err
-	}
 	base, err := ollamaBase()
 	if err != nil {
 		return modelVerdict{}, "", err
@@ -857,8 +848,6 @@ func processLaunch(dir string, r launchRecord, forced bool) error {
 		_ = appendDecision(r.ID, err.Error(), "", modelVerdict{FallbackFor: r.Request.FallbackFor}, "rejected")
 		return setResult(dir, res)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	var v modelVerdict
 	var hash string
 	if !forced {
@@ -868,7 +857,7 @@ func processLaunch(dir string, r launchRecord, forced bool) error {
 				return errors.New("invalid queued verdict")
 			}
 		} else {
-			v, hash, err = modelLaunchVerdict(ctx, r)
+			v, hash, err = modelLaunchVerdict(context.Background(), r)
 			if err != nil {
 				v = modelVerdict{Verdict: "escalate", LocalID: v.LocalID, Rationale: "model unavailable or invalid: " + err.Error()}
 			}

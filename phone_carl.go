@@ -74,16 +74,19 @@ func runPhoneCarl(ctx context.Context, run phoneCarlRun) (string, TokenUsage, er
 		}
 		// Ollama is shared with the ordinary harness, but this loop never uses
 		// that harness's permissions or dispatch function.
-		localModelSerial.Lock()
+		unlock, err := acquireInference(ctx, "epm")
+		if err != nil {
+			return "", usage, err
+		}
 		resp, err := ollamaRequest(ctx, http.MethodPost, "/api/chat", run.Base, bytes.NewReader(body))
 		if err != nil {
-			localModelSerial.Unlock()
+			unlock()
 			return "", usage, err
 		}
 		if resp.StatusCode/100 != 2 {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
-			localModelSerial.Unlock()
+			unlock()
 			return "", usage, fmt.Errorf("Ollama HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 		}
 		var reply struct {
@@ -94,7 +97,7 @@ func runPhoneCarl(ctx context.Context, run phoneCarlRun) (string, TokenUsage, er
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&reply)
 		resp.Body.Close()
-		localModelSerial.Unlock()
+		unlock()
 		if err != nil {
 			return "", usage, fmt.Errorf("invalid Ollama response: %w", err)
 		}

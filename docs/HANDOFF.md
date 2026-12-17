@@ -1,5 +1,13 @@
 # Agent bridge handoff
 
+## v0.68.0 local GPU scheduling
+
+Agent Bridge schedules local inference on the CPU at model-request boundaries. The bundled Carl worker profiles use Qwen3.6 27B at 32,768 context tokens. The local EPM profile uses Qwen3.5 9B at 65,536. For grant ordering, queue inspection and model overrides, see the [scheduling policy](OLLAMA-HARNESS.md#gpu-scheduling-for-local-jobs).
+
+Two concurrently submitted jobs completed through the installed bridge on a 24 GiB RTX 3090 Ti. Status showed an active EPM and one queued worker. The worker acquired the GPU after the EPM finished. Ollama reported full GPU placement for both models at their requested context lengths. The worker spent about 75 seconds waiting for its first grant and one millisecond waiting for its next grant. Other Ollama clients were active during the test. Applications using a separate Bridge state directory, earlier binaries or direct Ollama calls can affect latency. During keeper startup, one combined status query exceeded the monitoring timeout. A subsequent sample captured the grant and queue.
+
+The complete Go suite and focused race tests passed. Both interactive and bridge executables were installed with local rollback copies. The launcher and keeper were restarted. New interactive sessions on the workstation use the smaller EPM model.
+
 ## v0.66.0 Signed relay-reader and supervised coder
 
 The PC admits two additional signed payloads through the existing phone SSH and Git relay entry points. The relay reader gives Carl bounded metadata for recent inbound relay messages, pending relay tickets and the phone's pipe inbox. The coder profile gives Carl one fixed FizzBuzz assignment and a single Codex child in a new private Git repository. The child can write its workspace. Its shell has no network. The bridge checks the three generated Go files in separate Bubblewrap namespaces and compares the CLI's output against the expected fifteen lines.

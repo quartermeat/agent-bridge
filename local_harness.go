@@ -2297,6 +2297,9 @@ func (s *harnessSession) modelContext(ctx context.Context, base string) int {
 		return s.ContextLimit
 	}
 	s.ContextLimit = harnessContextLimit
+	if s.Role == "epm" {
+		s.ContextLimit = 65536
+	}
 	if s.ContextOverride > 0 {
 		s.ContextLimit = s.ContextOverride
 	}
@@ -2572,14 +2575,14 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		}
 		s.publishActivity("thinking", "", false, false)
 		waitStarted := time.Now()
-		if err := waitForModelLease(ctx); err != nil {
-			return "", err
+		role := s.Role
+		if s.Interactive && !s.PromptFile && !callback {
+			role = "interactive"
 		}
-		unlock, err := harnessModelLock(ctx)
+		unlock, err := acquireInference(ctx, role)
 		if err != nil {
 			return "", err
 		}
-		localModelSerial.Lock()
 		requestMessages := s.Messages
 		if attentionNote != "" {
 			requestMessages = attentionRequestMessages(s.Messages, attentionNote)
@@ -2604,7 +2607,6 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		resp, err := ollamaRequest(requestCtx, http.MethodPost, "/api/chat", base, bytes.NewReader(body))
 		if err != nil {
 			requestCancel()
-			localModelSerial.Unlock()
 			unlock()
 			failModel(err, "transport")
 			return "", err
@@ -2613,7 +2615,6 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			requestCancel()
-			localModelSerial.Unlock()
 			unlock()
 			if resp.StatusCode == 404 {
 				failModel(nil, "model_missing")
@@ -2660,7 +2661,6 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		timer.Stop()
 		resp.Body.Close()
 		requestCancel()
-		localModelSerial.Unlock()
 		unlock()
 		if stalled.Load() {
 			failModel(nil, "stall")
@@ -2845,7 +2845,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 	model := f.String("model", "", "Ollama model")
 	cwd := f.String("cwd", ".", "Working directory")
 	file := f.String("prompt-file", "", "One-shot prompt file")
-	contextLimit := f.String("context-limit", "", "Context cap in tokens (1024–262144; default 32768)")
+	contextLimit := f.String("context-limit", "", "Context cap in tokens (1024–262144; default 65536 for EPMs)")
 	_ = f.Bool("write", false, "Compatibility flag; interactive writes and commands require confirmation")
 	yes := f.Bool("yes", false, "Skip confirmations for this session")
 	f.Usage = func() {

@@ -27,12 +27,15 @@ type modelLease struct {
 }
 
 type modelStatus struct {
-	Model     string       `json:"model"`
-	Pinned    bool         `json:"pinned"`
-	Loaded    bool         `json:"loaded"`
-	Yielded   bool         `json:"yielded"`
-	Leases    []modelLease `json:"leases"`
-	VRAMBytes int64        `json:"vram_bytes"`
+	Model       string            `json:"model"`
+	Pinned      bool              `json:"pinned"`
+	Loaded      bool              `json:"loaded"`
+	Yielded     bool              `json:"yielded"`
+	Leases      []modelLease      `json:"leases"`
+	Waiters     []inferenceWaiter `json:"waiters"`
+	ActiveRole  string            `json:"active_role,omitempty"`
+	WaiterCount int               `json:"waiter_count"`
+	VRAMBytes   int64             `json:"vram_bytes"`
 }
 
 func launcherModel() string {
@@ -140,6 +143,11 @@ func writeModelActivity(model, detail string) error {
 	return writeJSONPrivate(filepath.Join(dir, id+".json"), activityFile{ID: id, Name: "EPM model", Phase: "idle", Detail: detail, Model: model, SampledAt: time.Now().UTC()})
 }
 func keepModelOnce(ctx context.Context, dir, base, model string) error {
+	unlock, err := idleInferenceGate(dir)
+	if err != nil || unlock == nil {
+		return err
+	}
+	defer unlock()
 	return withModelLock(dir, func() error {
 		leases, err := liveModelLeases(dir)
 		if err != nil {
@@ -161,6 +169,11 @@ func keepModelOnce(ctx context.Context, dir, base, model string) error {
 	})
 }
 func pinModelAtStart(ctx context.Context, dir, base, model string) error {
+	unlock, err := idleInferenceGate(dir)
+	if err != nil || unlock == nil {
+		return err
+	}
+	defer unlock()
 	return withModelLock(dir, func() error {
 		leases, err := liveModelLeases(dir)
 		if err != nil {
@@ -279,31 +292,41 @@ func yieldModel(ctx context.Context, model, reason string, command []string, run
 	var leasePath string
 	err = withModelLock(dir, func() error {
 		leasePath, err = createModelLease(dir, reason)
-		if err != nil {
-			return err
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	err = func() error {
+		unlock, e := harnessModelLock(ctx)
+		if e != nil {
+			return e
 		}
-		unloadCtx, unloadCancel := context.WithTimeout(ctx, 30*time.Second)
-		defer unloadCancel()
-		if err = setModelKeepAlive(unloadCtx, base, model, 0); err != nil {
-			return err
-		}
-		waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		for {
-			loaded, _, err := modelLoaded(waitCtx, base, model)
-			if err != nil {
+		defer unlock()
+		return withModelLock(dir, func() error {
+			unloadCtx, unloadCancel := context.WithTimeout(ctx, 30*time.Second)
+			defer unloadCancel()
+			if err = setModelKeepAlive(unloadCtx, base, model, 0); err != nil {
 				return err
 			}
-			if !loaded {
-				return writeModelActivity(model, "yielded")
+			waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			for {
+				loaded, _, err := modelLoaded(waitCtx, base, model)
+				if err != nil {
+					return err
+				}
+				if !loaded {
+					return writeModelActivity(model, "yielded")
+				}
+				select {
+				case <-waitCtx.Done():
+					return fmt.Errorf("model unload timed out: %w", waitCtx.Err())
+				case <-time.After(200 * time.Millisecond):
+				}
 			}
-			select {
-			case <-waitCtx.Done():
-				return fmt.Errorf("model unload timed out: %w", waitCtx.Err())
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
-	})
+		})
+	}()
 	if leasePath != "" {
 		defer func() {
 			repinCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -319,22 +342,16 @@ func yieldModel(ctx context.Context, model, reason string, command []string, run
 	return run(command)
 }
 func releaseModelLease(ctx context.Context, dir, base, model, path string) error {
-	return withModelLock(dir, func() error {
+	err := withModelLock(dir, func() error {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		leases, err := liveModelLeases(dir)
-		if err != nil {
-			return err
-		}
-		if len(leases) != 0 {
-			return writeModelActivity(model, "yielded")
-		}
-		if err := setModelKeepAlive(ctx, base, model, -1); err != nil {
-			return err
-		}
-		return writeModelActivity(model, "pinned")
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return pinModelAtStart(ctx, dir, base, model)
 }
 
 func currentModelStatus(ctx context.Context, model string) (modelStatus, error) {
@@ -344,6 +361,23 @@ func currentModelStatus(ctx context.Context, model string) (modelStatus, error) 
 		return s, err
 	}
 	err = withModelLock(dir, func() error { var e error; s.Leases, e = liveModelLeases(dir); return e })
+	if err != nil {
+		return s, err
+	}
+	queueDir, err := inferenceQueueDir(dir)
+	if err != nil {
+		return s, err
+	}
+	err = withModelLock(queueDir, func() error {
+		q, e := inferenceWaiters(queueDir, time.Now())
+		s.WaiterCount = len(q)
+		s.Waiters = q[:min(len(q), 32)]
+		if e != nil {
+			return e
+		}
+		s.ActiveRole, e = inferenceOwner(dir, queueDir)
+		return e
+	})
 	if err != nil {
 		return s, err
 	}

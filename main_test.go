@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -331,23 +334,79 @@ func TestStartCarlRecordsIdentity(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
 	}
-	for _, agent := range []string{"carl", "ollama"} {
-		cmd := exec.Command(bin, "start", "--cwd", tmp, "--name", "carl-test", "--agent", agent)
-		cmd.Env = append(os.Environ(), "AGENT_BRIDGE_STATE_DIR="+filepath.Join(tmp, "state"), "AGENT_BRIDGE_LAUNCH_MODE=direct")
+	type request struct {
+		Model   string
+		Options struct {
+			NumCtx int `json:"num_ctx"`
+		}
+	}
+	observed := make(chan request, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/show":
+			io.WriteString(w, `{"model_info":{"x.context_length":131072}}`)
+		case "/api/chat":
+			var req request
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+				return
+			}
+			observed <- req
+			io.WriteString(w, `{"message":{"role":"assistant","content":"done"},"done":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		agent, role, profile, override, model string
+		tokens                                int
+	}{
+		{"carl", "epm", "", "", "qwen3.5:9b", 65536},
+		{"ollama", "coder", "", "", "qwen3.6:27b", 32768},
+		{"carl", "coder", "ollama-quick", "", "qwen3.6:27b", 32768},
+		{"carl", "epm", "", "other", "other", 65536},
+	} {
+		args := []string{"start", "--cwd", tmp, "--name", "carl-test", "--agent", tc.agent, "--role", tc.role}
+		if tc.profile != "" {
+			args = append(args, "--profile", tc.profile)
+		}
+		if tc.override != "" {
+			args = append(args, "--model", tc.override)
+		}
+		state := t.TempDir()
+		cmd := exec.Command(bin, args...)
+		cmd.Env = append(os.Environ(), "HOME="+tmp, "AGENT_BRIDGE_PROFILES=", "AGENT_BRIDGE_STATE_DIR="+state, "AGENT_BRIDGE_LAUNCH_MODE=direct", "OLLAMA_HOST="+server.URL)
 		cmd.Stdin = strings.NewReader("Report status.")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			t.Fatalf("start %s: %v: %s", agent, err, out)
+			t.Fatalf("start %v: %v: %s", tc, err, out)
 		}
 		id := strings.TrimSpace(string(out))
-		jobDir := filepath.Join(tmp, "state", "jobs", id, "job.json")
-		b, err := os.ReadFile(jobDir)
+		wait := exec.Command(bin, "wait", id)
+		wait.Env = cmd.Env
+		if out, err := wait.CombinedOutput(); err != nil {
+			t.Fatalf("wait: %v: %s", err, out)
+		}
+		b, err := os.ReadFile(filepath.Join(state, "jobs", id, "job.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var j Job
-		if err := json.Unmarshal(b, &j); err != nil || j.Agent != "carl" || j.Role != "epm" || j.Profile != "ollama-epm" {
-			t.Fatalf("start %s: %+v %v", agent, j, err)
+		var job Job
+		profile := tc.profile
+		if profile == "" {
+			profile = defaultProfile(tc.agent, tc.role)
+		}
+		if err := json.Unmarshal(b, &job); err != nil || job.Status != "completed" || job.Agent != "carl" || job.Role != tc.role || job.Profile != profile {
+			t.Fatalf("%v: %+v %v", tc, job, err)
+		}
+		select {
+		case got := <-observed:
+			if got.Model != tc.model || got.Options.NumCtx != tc.tokens {
+				t.Fatalf("%v: request %+v", tc, got)
+			}
+		default:
+			t.Fatal("missing Ollama request")
 		}
 	}
 }
