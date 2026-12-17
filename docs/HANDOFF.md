@@ -205,3 +205,7 @@ Interactive Carl now writes private atomic status records on a two-second heartb
 - First-pass race checks failed here because test state dirs followed the umask; fixed in the second job.
 - Accepted limit: successful calls are each audited, so a peer flooding at 120/min can rotate the audit history in a few hours.
 - Not done: installing the binary, the onion, the peer key in authorized_keys, and a test over real SSH/mobile data.
+
+## v0.67.0 interactive Carl model preference
+
+Interactive Carl can save a model-picker default in the user's Carl configuration. The explicit model flag takes precedence. The installed picker passed the saved-default and explicit-override checks, and the host Go suite passed. Qwen3.6 27B delivered the required final artifact in a three-model comparison on a 24 GiB RTX 3090 Ti. See the [trial results](benchmarks/carl-ledger/results.md) and [picker configuration](OLLAMA-HARNESS.md).

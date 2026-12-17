@@ -79,6 +79,39 @@ func TestValidateHarnessModel(t *testing.T) {
 	}
 }
 
+func TestHarnessStartupModelPreference(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	models := []string{"first", "loaded", "saved"}
+	loaded := map[string]bool{"loaded": true}
+	check := func(explicit, promptFile, want string) {
+		t.Helper()
+		got, err := harnessStartupModel(explicit, promptFile, models, loaded)
+		if err != nil || got != want {
+			t.Fatalf("startup model: got %q, %v; want %q", got, err, want)
+		}
+	}
+	check("", "", "loaded")
+	path := filepath.Join(config, "carl", "model")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("saved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("", "", "saved")
+	check("explicit", "", "explicit")
+	check("", "prompt.txt", "loaded")
+	if err := os.WriteFile(path, []byte("two names\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := harnessStartupModel("", "", models, loaded); err == nil {
+		t.Fatal("expected invalid preference error")
+	}
+	check("explicit", "", "explicit")
+	check("", "prompt.txt", "loaded")
+}
+
 func harnessTestCall(s *harnessSession, ctx context.Context, name string, args map[string]string) string {
 	b, _ := json.Marshal(args)
 	c := harnessCall{}

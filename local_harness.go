@@ -2806,6 +2806,40 @@ func localHarnessCommand(args []string) error {
 	return localHarnessCommandNamed("agent-bridge local", args)
 }
 
+// harnessStartupModel chooses only the initial model. The interactive picker
+// remains available, and a prompt-file invocation never reads user preference.
+func harnessStartupModel(explicitModel, promptFile string, models []string, loaded map[string]bool) (string, error) {
+	if explicitModel != "" {
+		return explicitModel, nil
+	}
+	if promptFile == "" {
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			return "", err
+		}
+		path := filepath.Join(configDir, "carl", "model")
+		b, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("read Carl model preference: %w", err)
+		}
+		if err == nil {
+			name := strings.TrimSpace(string(b))
+			if name == "" || len(strings.Fields(name)) != 1 || len(b) > 256 {
+				return "", fmt.Errorf("invalid Carl model preference in %s: expected one model name", path)
+			}
+			return name, nil
+		}
+	}
+	selected := models[0]
+	for _, m := range models {
+		if loaded[m] {
+			selected = m
+			break
+		}
+	}
+	return selected, nil
+}
+
 func localHarnessCommandNamed(name string, args []string) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	model := f.String("model", "", "Ollama model")
@@ -2857,6 +2891,10 @@ func localHarnessCommandNamed(name string, args []string) error {
 	if len(models) == 0 {
 		return errors.New("Ollama has no models; pull one first")
 	}
+	selected, err := harnessStartupModel(*model, *file, models, loaded)
+	if err != nil {
+		return err
+	}
 	if *model == "" {
 		for i, m := range models {
 			mark := " "
@@ -2865,13 +2903,7 @@ func localHarnessCommandNamed(name string, args []string) error {
 			}
 			fmt.Printf("%d. %s %s\n", i+1, mark, m)
 		}
-		*model = models[0]
-		for _, m := range models {
-			if loaded[m] {
-				*model = m
-				break
-			}
-		}
+		*model = selected
 		if *file == "" {
 			fmt.Printf("Model [%s]: ", *model)
 			var answer string
