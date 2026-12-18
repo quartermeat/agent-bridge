@@ -252,22 +252,80 @@ func TestHarnessSpawnStructuredRequest(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
-	t.Run("field errors", func(t *testing.T) {
-		args := map[string]any{}
-		for k, v := range base {
-			args[k] = v
+	t.Run("read-only goal only", func(t *testing.T) {
+		got := testSpawnCall(&s, map[string]any{"goal": "Inspect the worker model profiles"})
+		fields := strings.Fields(got)
+		if len(fields) < 2 || fields[0] != "request" {
+			t.Fatal(got)
 		}
-		for _, field := range []string{"goal", "owns", "checks"} {
-			got := testSpawnCall(&s, args)
-			if !strings.Contains(got, field) || !strings.Contains(got, "example:") {
-				t.Fatal(field, got)
+		rec, err := readRecord(spool, fields[1])
+		if err != nil || !rec.Request.ReadOnly || rec.Request.Task != "inspect-the-worker-model-profiles" || rec.Request.Agent != "carl" {
+			t.Fatal(rec, err)
+		}
+	})
+	t.Run("malformed goal", func(t *testing.T) {
+		got := testSpawnCall(&s, base)
+		if !strings.Contains(got, `"field":"goal"`) || !strings.Contains(got, `"action"`) {
+			t.Fatal(got)
+		}
+	})
+	t.Run("default Carl inspection through model tool loop", func(t *testing.T) {
+		homeRepo := filepath.Join(home, "work", "agent-bridge")
+		if out, err := exec.Command("git", "init", "-q", homeRepo).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		s.Cwd = home
+		defer func() { s.Cwd = cwd }()
+		steps := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/show" {
+				fmt.Fprint(w, `{"model_info":{"test.context_length":32768}}`)
+				return
 			}
-			switch field {
-			case "goal":
-				args[field] = "Build Snake"
-			case "owns", "checks":
-				args[field] = []string{"x"}
+			steps++
+			var reply string
+			switch steps {
+			case 1:
+				reply = `{"tool_calls":[{"function":{"name":"spawn_agent","arguments":{"task":"inspect"}}}]}`
+			case 4:
+				job := Job{ID: "fixture-worker", Status: "completed", ResultPath: filepath.Join(state, "worker-answer")}
+				dir, err := jobDir(job.ID)
+				if err == nil {
+					err = os.MkdirAll(dir, 0700)
+				}
+				if err == nil {
+					err = writeJob(job)
+				}
+				if err == nil {
+					err = os.WriteFile(job.ResultPath, []byte("Workers use fixture-model."), 0600)
+				}
+				if err == nil {
+					err = setResult(spool, launchResult{ID: s.spawnRequests[0], Status: "approved", JobID: job.ID})
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				reply = `{"content":"Invented worker finished successfully"}`
+			case 3:
+				reply = `{"tool_calls":[{"function":{"name":"spawn_agent","arguments":{"task":"find-which-model-workers-use","goal":"identify the model our workers use","agent":"Carl","role":"worker","complexity":"quick","reason":"read-only inspection to find worker model configuration"}}}]}`
+			default:
+				reply = `{"content":"Invented worker finished successfully"}`
 			}
+			fmt.Fprintf(w, `{"message":%s,"done":true}`+"\n", reply)
+		}))
+		defer server.Close()
+		fakeOllama(t, server.Client().Transport.RoundTrip)
+		answer, err := s.turn(context.Background(), "You’re the EPM. Delegate a quick, read-only job to find which model our workers use. While it runs, inspect the GPU queue. Then tell me what you observed and show the worker’s answer.", server.URL)
+		if err != nil || steps != 4 || !strings.Contains(answer, "job ID fixture-worker") || !strings.Contains(answer, "Workers use fixture-model.") || strings.Contains(answer, "Invented") || len(s.spawnRequests) != 1 {
+			t.Fatal(steps, answer, err)
+		}
+		rec, err := readRecord(spool, s.spawnRequests[0])
+		if err != nil || !rec.Request.ReadOnly || rec.Request.Repo != homeRepo || rec.Request.Profile != "ollama-quick" || !strings.Contains(answer, "GPU queue") || rec.Request.Agent != "carl" || rec.Request.Role != "coder" {
+			t.Fatal(rec, err)
+		}
+		b, err := os.ReadFile(rec.Request.PromptFile)
+		if err != nil || !strings.Contains(string(b), "complexity: quick") {
+			t.Fatal(string(b), err)
 		}
 	})
 	t.Run("no repo", func(t *testing.T) {
@@ -275,6 +333,7 @@ func TestHarnessSpawnStructuredRequest(t *testing.T) {
 		for k, v := range base {
 			args[k] = v
 		}
+		s.Cwd = t.TempDir()
 		delete(args, "repo")
 		args["task_file"] = "task.yaml"
 		if got := testSpawnCall(&s, args); !strings.Contains(got, "required in job mode") || !strings.Contains(got, "~/work/build-snake") {

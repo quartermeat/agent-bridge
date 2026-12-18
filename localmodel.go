@@ -354,6 +354,22 @@ func releaseModelLease(ctx context.Context, dir, base, model, path string) error
 	return pinModelAtStart(ctx, dir, base, model)
 }
 
+func readInferenceQueue(dir string, s *modelStatus) error {
+	queueDir, err := inferenceQueueDir(dir)
+	if err != nil {
+		return err
+	}
+	return withModelLock(queueDir, func() error {
+		q, e := inferenceWaiters(queueDir, time.Now())
+		s.WaiterCount = len(q)
+		s.Waiters = q[:min(len(q), 32)]
+		if e != nil {
+			return e
+		}
+		s.ActiveRole, e = inferenceOwner(dir, queueDir)
+		return e
+	})
+}
 func currentModelStatus(ctx context.Context, model string) (modelStatus, error) {
 	s := modelStatus{Model: model, Leases: []modelLease{}}
 	dir, err := modelStateDir()
@@ -364,21 +380,7 @@ func currentModelStatus(ctx context.Context, model string) (modelStatus, error) 
 	if err != nil {
 		return s, err
 	}
-	queueDir, err := inferenceQueueDir(dir)
-	if err != nil {
-		return s, err
-	}
-	err = withModelLock(queueDir, func() error {
-		q, e := inferenceWaiters(queueDir, time.Now())
-		s.WaiterCount = len(q)
-		s.Waiters = q[:min(len(q), 32)]
-		if e != nil {
-			return e
-		}
-		s.ActiveRole, e = inferenceOwner(dir, queueDir)
-		return e
-	})
-	if err != nil {
+	if err := readInferenceQueue(dir, &s); err != nil {
 		return s, err
 	}
 	s.Yielded = len(s.Leases) > 0

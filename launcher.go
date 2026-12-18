@@ -23,6 +23,7 @@ import (
 )
 
 type launchRequest struct {
+	ReadOnly    bool     `json:"read_only,omitempty"`
 	Launch      string   `json:"launch"`
 	Role        string   `json:"role"`
 	Agent       string   `json:"agent"`
@@ -309,6 +310,11 @@ func parseLaunchYAML(data []byte) (launchRequest, error) {
 			value = strings.ReplaceAll(value[1:len(value)-1], "''", "'")
 		}
 		switch key {
+		case "read_only":
+			if value != "true" && value != "false" {
+				return r, errors.New("read_only must be true or false")
+			}
+			r.ReadOnly = value == "true"
 		case "launch":
 			r.Launch = value
 		case "role":
@@ -473,6 +479,9 @@ func readResult(dir, id string) (launchResult, error) {
 	}
 	var r launchResult
 	err = json.Unmarshal(b, &r)
+	if err == nil && r.ID != id {
+		err = errors.New("result request ID mismatch")
+	}
 	return r, err
 }
 func setResult(dir string, r launchResult) error {
@@ -783,16 +792,22 @@ func dispatchLaunch(r launchRecord, v modelVerdict) (string, error) {
 		return "", err
 	}
 	repo := r.Request.Repo
-	dest := filepath.Join(home, "worktrees", filepath.Base(repo)+"-"+r.Request.Task)
-	branch := "worker/" + r.Request.Task
-	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-		return "", err
+	dest := repo
+	if !r.Request.ReadOnly {
+		dest = filepath.Join(home, "worktrees", filepath.Base(repo)+"-"+r.Request.Task)
+		branch := "worker/" + r.Request.Task
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			return "", err
+		}
+		cmd := exec.Command("git", "-C", repo, "worktree", "add", "-b", branch, dest, "main")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("git worktree add: %w: %s", err, bytes.TrimSpace(out))
+		}
 	}
-	cmd := exec.Command("git", "-C", repo, "worktree", "add", "-b", branch, dest, "main")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git worktree add: %w: %s", err, bytes.TrimSpace(out))
+	args := []string{"start", "--cwd", dest, "--name", r.Request.Task, "--agent", v.Agent, "--role", v.Role, "--prompt-file", r.Request.PromptFile}
+	if !r.Request.ReadOnly {
+		args = append(args, "--write")
 	}
-	args := []string{"start", "--cwd", dest, "--name", r.Request.Task, "--write", "--agent", v.Agent, "--role", v.Role, "--prompt-file", r.Request.PromptFile}
 	if r.Request.Profile != "" {
 		args = append(args, "--profile", r.Request.Profile)
 	}

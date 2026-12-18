@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v1.1.0 Carl delegation
+
+A quick inspection can use `spawn_agent` with a plain-language goal. Carl resolves the current Git repository, including linked worktrees. From home, a worker-model inquiry uses the Agent Bridge repository. The local quick coder runs read-only. The EPM reports launcher request IDs and admitted job IDs separately. When asked for the worker answer, Carl reads the completed job result. Queue observations are timestamped.
+
 ## v1.0.0 Carl session entry
 
 Start an EPM session with `carl` at your terminal. Sudo asks for fresh authentication before Carl contacts Ollama. The session runs under your user account. Ordinary file edits and commands use the startup approval. Administrative actions continue through their separate terminal confirmation. The `agent-bridge local` alias uses the same entry point.
