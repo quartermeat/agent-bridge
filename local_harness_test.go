@@ -2141,3 +2141,129 @@ func TestHarnessCompactionKeepsUserAndSystem(t *testing.T) {
 		t.Fatal(s.Messages)
 	}
 }
+
+func TestCarlEntryAuthentication(t *testing.T) {
+	denial := errors.New("native authentication denied")
+	for _, name := range []string{"carl", "agent-bridge local"} {
+		for _, args := range [][]string{nil, {"--model", "fixture"}, {"--yes"}, {"--prompt-file", "/missing"}} {
+			calls := 0
+			err := runLocalHarness(name, args, func() error { calls++; return denial })
+			if calls != 1 || !errors.Is(err, denial) {
+				t.Fatalf("%s %v calls=%d error=%v", name, args, calls, err)
+			}
+		}
+	}
+}
+
+func TestCarlEntryTurns(t *testing.T) {
+	for _, worker := range []bool{true, false} {
+		t.Run(fmt.Sprintf("worker_%t", worker), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", t.TempDir())
+			profiles := filepath.Join(dir, "profiles")
+			if err := os.WriteFile(profiles, []byte("profiles:\n  ollama-std:\n    agent: carl\n    model: fixture\n    effort: medium\n    time_limit: 20m\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AGENT_BRIDGE_PROFILES", profiles)
+			prompt := filepath.Join(dir, "task")
+			if err := os.WriteFile(prompt, []byte("A simple task"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			authenticated := false
+			turns := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !worker && !authenticated {
+					t.Error("request before authentication")
+				}
+				switch r.URL.Path {
+				case "/api/tags", "/api/ps":
+					fmt.Fprint(w, `{"models":[{"name":"fixture"}]}`)
+				case "/api/show":
+					fmt.Fprint(w, `{}`)
+				case "/api/chat":
+					var request struct {
+						Model    string
+						Messages []harnessMessage
+						Tools    []json.RawMessage
+						Options  map[string]int
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+						t.Error(err)
+						return
+					}
+					turns++
+					if worker {
+						if request.Model != "fixture" || len(request.Tools) != 0 || request.Options["num_ctx"] != harnessContextLimit || !strings.Contains(request.Messages[0].Content, "Current role: coder") {
+							t.Error("incorrect worker request")
+						}
+					} else if turns == 1 {
+						fmt.Fprintln(w, `{"message":{"role":"assistant","tool_calls":[{"function":{"name":"write_file","arguments":{"path":"marker","content":"ok"}}},{"function":{"name":"run_command","arguments":{"command":"cat marker"}}}]},"done":true}`)
+						return
+					} else if request.Messages[len(request.Messages)-1].Content != "ok" {
+						t.Error("ordinary command or file write failed")
+					}
+					fmt.Fprintln(w, `{"message":{"role":"assistant","content":"answer"},"done":true}`)
+				default:
+					t.Errorf("unexpected request %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			fakeOllama(t, server.Client().Transport.RoundTrip)
+			t.Setenv("OLLAMA_HOST", server.URL)
+			args := []string{"--prompt-file", prompt, "--cwd", dir}
+			if worker {
+				if err := runAs("carl", append(args, "-worker")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := runLocalHarness("carl", append(args, "--model", "fixture"), func() error { authenticated = true; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if turns == 0 {
+				t.Fatal("missing model response")
+			}
+		})
+	}
+}
+
+func TestCarlAuthenticationPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		outcomes []string
+		success  bool
+	}{
+		{"passwordless", []string{"/usr/bin/true"}, false},
+		{"denied", []string{"/usr/bin/false", "/usr/bin/false"}, false},
+		{"authenticated", []string{"/usr/bin/false", "/usr/bin/true"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cmds []*exec.Cmd
+			tty, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tty.Close()
+			err = authenticateCarlTTY(tty, func(path string, args ...string) *exec.Cmd {
+				i := len(cmds)
+				want := "-k -- /usr/bin/true"
+				if i == 0 {
+					want = "-n " + want
+				}
+				if i >= len(tc.outcomes) || path != "/usr/bin/sudo" || strings.Join(args, " ") != want {
+					t.Fatalf("unexpected invocation %s %v", path, args)
+				}
+				cmd := exec.Command(tc.outcomes[i])
+				cmds = append(cmds, cmd)
+				return cmd
+			})
+			if len(cmds) != len(tc.outcomes) || (err == nil) != tc.success {
+				t.Fatalf("%d calls, %v", len(cmds), err)
+			}
+			if len(cmds) == 2 && (cmds[1].Stdin != tty || cmds[1].Stdout != tty || cmds[1].Stderr != tty) {
+				t.Fatal("native prompt not attached to terminal")
+			}
+		})
+	}
+}

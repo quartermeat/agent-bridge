@@ -1,5 +1,13 @@
 # Agent bridge handoff
 
+## v1.0.0 Carl session entry
+
+Start an EPM session with `carl` at your terminal. Sudo asks for fresh authentication before Carl contacts Ollama. The session runs under your user account. Ordinary file edits and commands use the startup approval. Administrative actions continue through their separate terminal confirmation. The `agent-bridge local` alias uses the same entry point.
+
+For one unattended text response, pipe a prompt into `carl -worker` or use `carl -worker -prompt-file FILE`. Tool-using workers launch through the managed coder job interface. Migrate any unattended direct caller that previously used `carl -prompt-file` to the worker flag. The Factorio Crew and Guard controllers share one such caller.
+
+Terminal verification on the workstation observed the real sudo prompt and cancelled it before credential entry. A fixture exercised the successful authentication path and ordinary shell and file operations. See the [Carl session guide](OLLAMA-HARNESS.md#direct-sessions) and [sudo command authentication semantics](https://man7.org/linux/man-pages/man8/sudo.8.html).
+
 ## v0.68.0 local GPU scheduling
 
 Agent Bridge schedules local inference on the CPU at model-request boundaries. The bundled Carl worker profiles use Qwen3.6 27B at 32,768 context tokens. The local EPM profile uses Qwen3.5 9B at 65,536. For grant ordering, queue inspection and model overrides, see the [scheduling policy](OLLAMA-HARNESS.md#gpu-scheduling-for-local-jobs).
