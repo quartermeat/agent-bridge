@@ -363,8 +363,8 @@ func TestStartCarlRecordsIdentity(t *testing.T) {
 		tokens                                int
 	}{
 		{"carl", "epm", "", "", "qwen3.5:9b", 65536},
-		{"ollama", "coder", "", "", "qwen3.6:27b", 32768},
-		{"carl", "coder", "ollama-quick", "", "qwen3.6:27b", 32768},
+		{"ollama", "coder", "", "", "qwen3.5:9b", 32768},
+		{"carl", "coder", "ollama-quick", "", "qwen3.5:9b", 32768},
 		{"carl", "epm", "", "other", "other", 65536},
 	} {
 		args := []string{"start", "--cwd", tmp, "--name", "carl-test", "--agent", tc.agent, "--role", tc.role}

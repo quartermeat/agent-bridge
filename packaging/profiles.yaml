@@ -1,12 +1,12 @@
 profiles:
   ollama-quick:
     agent: carl
-    model: qwen3.6:27b
+    model: qwen3.5:9b
     effort: low
     time_limit: 20m
   ollama-std:
     agent: carl
-    model: qwen3.6:27b
+    model: qwen3.5:9b
     effort: medium
     time_limit: 60m
   ollama-epm:

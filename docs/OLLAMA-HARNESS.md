@@ -103,7 +103,7 @@ After launch, run `carl desktop` again, identify the new window by PID/applicati
 
 ## GPU scheduling for local jobs
 
-The bundled quick and standard worker profiles select `qwen3.6:27b`. The EPM profile selects `qwen3.5:9b` so that planning and coordination can use a larger context window. Explicit model selection and custom profiles take precedence. The context budget limits tokens per request. It does not allocate a fixed number of GPU bytes.
+The bundled Carl quick, standard, and EPM profiles select `qwen3.5:9b`; the EPM profile uses a larger context window for planning and coordination. Explicit model selection and custom profiles take precedence. The context budget limits tokens per request. It does not allocate a fixed number of GPU bytes.
 
 Agent Bridge processes sharing the same state directory arbitrate local inference on the CPU. A grant covers one model request. When GPU time is available a lone worker proceeds immediately. Under contention, interactive and admission requests have first priority, then EPMs, then workers. A waiter gains one priority level every five seconds up to the interactive level. At equal priority the oldest waiter goes first. A running request finishes before a waiting request can take the GPU. Tool execution releases the grant.
 
