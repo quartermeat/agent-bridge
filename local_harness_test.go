@@ -713,7 +713,7 @@ func TestHarnessEventSequences(t *testing.T) {
 		{name: "transport error", fail: errors.New(eventSentinel), want: join(start, []string{"model_start r1", "model_end r1 failed transport", "turn_end failed model_failure"})},
 		{name: "http error", status: 500, replies: []string{eventSentinel}, want: join(start, []string{"model_start r1", "model_end r1 failed http_error", "turn_end failed model_failure"})},
 		{name: "model missing", status: 404, replies: []string{eventSentinel}, want: join(start, []string{"model_start r1", "model_end r1 failed model_missing", "turn_end failed model_failure"})},
-		{name: "truncated stream", replies: []string{`{"message":{"role":"assistant","content":"partial"}}`}, want: join(start, []string{"model_start r1", "model_end r1 incomplete incomplete_stream", "turn_end completed"})},
+		{name: "truncated stream", replies: []string{`{"message":{"role":"assistant","content":"partial"}}`}, want: join(start, []string{"model_start r1", "model_end r1 incomplete incomplete_stream", "turn_end failed model_failure"})},
 		{name: "cancelled model", block: true, want: join(start, []string{"model_start r1", "model_end r1 cancelled cancellation", "turn_end cancelled cancellation"})},
 		{name: "cancelled tool", replies: []string{toolReply("run_command", `{"command":"sleep 10 # `+eventSentinel+`"}`)}, want: join(start, okModel(1), []string{"tool_start r1 c1 run_command", "tool_end r1 c1 run_command cancelled cancellation", "turn_end cancelled cancellation"})},
 	} {
@@ -2194,8 +2194,12 @@ func TestHarnessEmptyRetryAnswers(t *testing.T) {
 }
 
 func TestHarnessCompactionKeepsUserAndSystem(t *testing.T) {
-	s := harnessSession{Messages: []harnessMessage{{Role: "system", Content: "rules"}, {Role: "user", Content: "question"}, {Role: "tool", Content: strings.Repeat("result", 4000)}}, PromptTokens: 5000}
-	s.compact(4096)
+	s := harnessSession{Messages: []harnessMessage{{Role: "system", Content: "rules"}, {Role: "user", Content: "question"}, {Role: "tool", Content: strings.Repeat("result", 4000)}}}
+	var err error
+	s.Messages, _, err = compactHarnessRequest(s.Messages, nil, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if s.Messages[0].Content != "rules" || s.Messages[1].Content != "question" || !strings.Contains(s.Messages[2].Content, "omitted") {
 		t.Fatal(s.Messages)
 	}
@@ -2322,6 +2326,52 @@ func TestCarlAuthenticationPolicy(t *testing.T) {
 			}
 			if len(cmds) == 2 && (cmds[1].Stdin != tty || cmds[1].Stdout != tty || cmds[1].Stderr != tty) {
 				t.Fatal("native prompt not attached to terminal")
+			}
+		})
+	}
+}
+
+func TestHarnessContextBudget(t *testing.T) {
+	s := harnessSession{Role: "epm", Interactive: true, HandoffLoaded: true, HandoffContext: strings.Repeat("h", 5700)}
+	s.ensureHistory("hello")
+	messages := attentionRequestMessages(s.Messages, strings.Repeat("a", 350))
+	messages = append(messages, harnessMessage{Role: "user", Content: "hello"})
+	tools := s.tools()
+	schema, _ := json.Marshal(tools)
+	t.Log("message estimate", harnessMessageTokens(messages), "tool bytes", len(schema))
+	if _, _, err := compactHarnessRequest(messages, tools, 8192); err != nil {
+		t.Fatal(err)
+	}
+	messages = append(messages, harnessMessage{Role: "assistant", ToolCalls: []harnessCall{{}}}, harnessMessage{Role: "tool", Content: strings.Repeat("x", 9000)}, harnessMessage{Role: "assistant", Content: "old answer"}, harnessMessage{Role: "user", Content: "latest"}, harnessMessage{Role: "system", Content: "delegate"})
+	got, removed, err := compactHarnessRequest(messages, tools, 8192)
+	if err != nil || removed != 4 || len(got) != 3 || got[0].Content != messages[0].Content || got[1].Content != "latest" || got[2].Content != "delegate" {
+		t.Fatal(err, removed, len(got))
+	}
+	messages[5].Content = strings.Repeat("x", 20000)
+	if _, _, err := compactHarnessRequest(messages, tools, 8192); err == nil {
+		t.Fatal("oversized current prompt accepted")
+	}
+}
+
+func TestHarnessRejectsTruncatedCalls(t *testing.T) {
+	for _, end := range []string{`"done":true,"done_reason":"length"`, `"done":true,"prompt_eval_count":8176,"eval_count":16`, `"done":false`} {
+		t.Run(end, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+			s := harnessSession{Model: "m", JobID: "truncation", Cwd: t.TempDir(), ContextLimit: 8192}
+			fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+				return harnessResponse(`{"message":{"role":"assistant","content":"partial","tool_calls":[{"function":{"name":"list_files","arguments":{"path":"."}}}]},` + end + `}`), nil
+			})
+			answer, err := s.turn(context.Background(), "hello", "http://ollama.test")
+			if err == nil || !strings.Contains(err.Error(), "truncated") || answer != "" || len(s.Messages) != 2 {
+				t.Fatal(err, answer, len(s.Messages))
+			}
+			events, _ := readHarnessEvents(t, state)
+			if len(events) != 4 || events[2].Outcome != "incomplete" || events[3].Outcome != "failed" {
+				t.Fatal(events)
+			}
+			if strings.Contains(end, "8176") && (s.Usage.Input != 8176 || s.Usage.Output != 16 || events[2].ErrorCategory != "context_truncated") {
+				t.Fatal(s.Usage, events)
 			}
 		})
 	}

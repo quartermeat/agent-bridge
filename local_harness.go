@@ -89,7 +89,6 @@ type harnessSession struct {
 	LastToolSource          string
 	ContextLimit            int
 	ContextOverride         int // zero selects the default; ContextLimit caches the model-aware result
-	PromptTokens            int64
 	SessionID               string
 	HandoffRoot             string // test override; empty uses the user's private context directory
 	HandoffContext          string
@@ -1197,7 +1196,7 @@ func carlPerfOutcome(v string) string {
 }
 
 func carlPerfCategory(v string) string {
-	return carlPerfValue(v, "model_failure", "cancellation", "timeout", "tool_failure", "transport", "model_missing", "http_error", "stream_error", "stall", "incomplete_stream")
+	return carlPerfValue(v, "model_failure", "cancellation", "timeout", "tool_failure", "transport", "model_missing", "http_error", "stream_error", "stall", "incomplete_stream", "context_truncated")
 }
 
 func (st *carlPerfStats) add(t *carlPerfTurn) {
@@ -2519,32 +2518,72 @@ func (s *harnessSession) setContext(value string) error {
 	return nil
 }
 
+// Estimate the assembled request, including tool schemas and chat framing.
+// Ollama has no shared tokenizer across models. Use three bytes per token,
+// retain a reply margin and check actual usage when the stream ends.
 func harnessMessageTokens(messages []harnessMessage) int {
 	n := 0
 	for _, m := range messages {
-		n += (len(m.Content) + len(m.Thinking) + 24) / 4
+		n += 16 + (len(m.Content)+len(m.Thinking)+len(m.ToolName)+2)/3
 		for _, c := range m.ToolCalls {
-			n += (len(c.Function.Arguments) + len(c.Function.Name) + 16) / 4
+			n += 16 + (len(c.Function.Arguments)+len(c.Function.Name)+2)/3
 		}
 	}
 	return n
 }
 
-func (s *harnessSession) compact(limit int) {
-	if harnessMessageTokens(s.Messages) < limit*3/4 && s.PromptTokens < int64(limit*3/4) {
-		return
+// Keep the system prefix and the current user turn. Remove complete older
+// exchanges before shortening tool results. Never orphan a tool response.
+func compactHarnessRequest(messages []harnessMessage, tools []map[string]any, limit int) ([]harnessMessage, int, error) {
+	budget := limit - min(limit/6, 2048) - 64
+	if len(tools) > 0 {
+		schema, _ := json.Marshal(tools)
+		budget -= (len(schema)+2)/3 + 8*len(tools)
 	}
-	for i := 1; i < len(s.Messages); i++ {
-		m := &s.Messages[i]
-		if m.Role != "tool" || strings.HasPrefix(m.Content, "[older tool result") {
+	excess := harnessMessageTokens(messages) - budget
+	if excess <= 0 {
+		return messages, 0, nil
+	}
+	first, keep := -1, -1
+	for i, m := range messages {
+		if m.Role != "user" {
 			continue
 		}
-		m.Content = "[older tool result omitted to preserve context; call the tool again for a needed range]"
-		if harnessMessageTokens(s.Messages) < limit*3/5 {
+		if first < 0 {
+			first, keep = i, i
+			continue
+		}
+		excess -= harnessMessageTokens(messages[keep:i])
+		keep = i
+		if excess <= 0 {
 			break
 		}
 	}
-	s.PromptTokens = 0
+	result := append([]harnessMessage(nil), messages...)
+	removed := keep - first
+	if removed > 0 {
+		result = append(result[:first], messages[keep:]...)
+	}
+	for i, m := range result {
+		if excess <= 0 {
+			break
+		}
+		if m.Role != "tool" {
+			continue
+		}
+		const suffix = "\n[tool result omitted in part to fit context; request a smaller range]"
+		n := len(m.Content) - len(suffix)
+		if n <= 0 {
+			continue
+		}
+		prefix := max(0, n-excess*3)
+		result[i].Content = strings.ToValidUTF8(m.Content[:prefix], "") + suffix
+		excess -= harnessMessageTokens([]harnessMessage{m}) - harnessMessageTokens(result[i:i+1])
+	}
+	if excess > 0 {
+		return nil, 0, fmt.Errorf("Carl: request exceeds the %d-token context budget with reply space reserved; shorten the prompt or increase /context", limit)
+	}
+	return result, removed, nil
 }
 
 func harnessCallKey(call harnessCall) string {
@@ -2740,7 +2779,6 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 	repairPending, repairAttempted := false, false
 	lastThinking := ""
 	for iteration := 0; iteration < harnessIterations+2 || repairPending; iteration++ {
-		s.compact(limit)
 		forced := forceAnswer || repairPending || iteration >= harnessIterations-2
 		if forced && !forceAnswer {
 			s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Answer the user now using information already available. Do not call tools. State uncertainty plainly."})
@@ -2767,9 +2805,23 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		if delegationInstruction != "" && len(s.spawnRequests) == 0 && !forced {
 			requestMessages = append(append([]harnessMessage{}, requestMessages...), harnessMessage{Role: "system", Content: delegationInstruction})
 		}
-		request := map[string]any{"model": s.Model, "messages": requestMessages, "stream": true, "options": map[string]any{"num_ctx": limit}}
+		var tools []map[string]any
 		if !forced && !callback && !s.DirectWorker {
-			request["tools"] = s.tools()
+			tools = s.tools()
+		}
+		requestMessages, removed, err := compactHarnessRequest(requestMessages, tools, limit)
+		if err != nil {
+			unlock()
+			return "", err
+		}
+		if removed > 0 && !callback {
+			// Session history begins with one permanent system message. Request-only
+			// attention notes and delegation instructions must not enter history.
+			s.Messages = append(s.Messages[:1], s.Messages[1+removed:]...)
+		}
+		request := map[string]any{"model": s.Model, "messages": requestMessages, "stream": true, "options": map[string]any{"num_ctx": limit}}
+		if len(tools) > 0 {
+			request["tools"] = tools
 		}
 		body, _ := json.Marshal(request)
 		requestCtx, requestCancel := context.WithCancel(ctx)
@@ -2807,6 +2859,7 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		message.Role = "assistant"
 		var in, out int64
 		done := false
+		var reason string
 		var stalled atomic.Bool
 		timer := time.AfterFunc(harnessStreamStallLimit, func() { stalled.Store(true); requestCancel() })
 		dec := json.NewDecoder(io.LimitReader(activityReader{Reader: resp.Body, reset: func() { timer.Reset(harnessStreamStallLimit) }}, 32<<20))
@@ -2815,6 +2868,7 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 				Message         harnessMessage `json:"message"`
 				Done            bool           `json:"done"`
 				Error           string         `json:"error"`
+				DoneReason      string         `json:"done_reason"`
 				PromptEvalCount int64          `json:"prompt_eval_count"`
 				EvalCount       int64          `json:"eval_count"`
 			}
@@ -2833,6 +2887,7 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			message.Thinking += chunk.Message.Thinking
 			message.ToolCalls = append(message.ToolCalls, chunk.Message.ToolCalls...)
 			if chunk.Done {
+				reason = chunk.DoneReason
 				in, out = chunk.PromptEvalCount, chunk.EvalCount
 				done = true
 				break
@@ -2854,15 +2909,17 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			failModel(err, "stream_error")
 			return "", err
 		}
-		if done {
-			endModel("completed", "", in, out)
-		} else {
-			// The turn still uses whatever arrived; the log records the truncation.
-			endModel("incomplete", "incomplete_stream", in, out)
-		}
 		s.Usage.Input += in
 		s.Usage.Output += out
-		s.PromptTokens = in
+		if !done {
+			endModel("incomplete", "incomplete_stream", in, out)
+			return "", errors.New("Ollama stream ended before completion; discarded truncated response")
+		}
+		if reason == "length" || in+out >= int64(limit) {
+			endModel("incomplete", "context_truncated", in, out)
+			return "", fmt.Errorf("Carl: response truncated at model length limit (%d input, %d output, %d context); request a shorter answer or increase /context", in, out, limit)
+		}
+		endModel("completed", "", in, out)
 		s.ActivityMu.Lock()
 		s.Activity.UsageKnown = true
 		s.ActivityMu.Unlock()
