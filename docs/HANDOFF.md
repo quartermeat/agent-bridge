@@ -1,5 +1,19 @@
 # Agent bridge handoff
 
+## v1.2.0 Managed Carl jobs on a second Ollama server
+
+Managed Carl jobs can start in a transient service with a different environment from the launcher. To select a local server for a job, match the exact model in `~/.config/agent-bridge/profiles.yaml` with an entry in `~/.config/agent-bridge/model-hosts.json`.
+
+```json
+{
+  "muse-glimmer-1.5:latest": {"port": 11439, "context_limit": 8192}
+}
+```
+
+Start the model server separately and check its tags before switching profiles. Mapped jobs connect to IPv4 loopback. Omit `context_limit` to use automatic sizing. An explicit `OLLAMA_HOST` in the worker environment takes precedence over the whole mapping. Unmatched models retain the usual local endpoint. A malformed file can prevent jobs from starting.
+
+Interactive Carl and launcher verdicts have separate settings. After changing profiles, verify a read-only job with `agent-bridge show JOB_ID` and check the matching model events in the Carl telemetry. To revert, restore the previous profiles before removing the mapping.
+
 ## v1.1.0 Carl delegation
 
 A quick inspection can use `spawn_agent` with a plain-language goal. Carl resolves the current Git repository, including linked worktrees. From home, a worker-model inquiry uses the Agent Bridge repository. The local quick coder runs read-only. The EPM reports launcher request IDs and admitted job IDs separately. When asked for the worker answer, Carl reads the completed job result. Queue observations are timestamped.

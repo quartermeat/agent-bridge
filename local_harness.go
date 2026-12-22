@@ -3439,11 +3439,11 @@ func runOllamaJob(j *Job, prompt []byte, events, stderr io.Writer) error {
 		ctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
-	base, err := ollamaBase()
+	base, limitOverride, err := jobModelHost(j.Model)
 	if err != nil {
 		return err
 	}
-	s := harnessSession{PhonePrompt: strings.HasPrefix(j.ID, phoneJobPrefix), Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events, Warnings: stderr}
+	s := harnessSession{ContextOverride: limitOverride, PhonePrompt: strings.HasPrefix(j.ID, phoneJobPrefix), Model: j.Model, Cwd: j.Cwd, Role: j.Role, JobID: j.ID, Write: j.Sandbox == "workspace-write", Events: events, Warnings: stderr}
 	if s.PhonePrompt {
 		s.PhoneCommission, err = phonePayloadProfile(prompt)
 		if err != nil {
