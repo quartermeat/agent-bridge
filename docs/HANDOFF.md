@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v1.3.0 Interactive command help
+
+Type `/` or `/help` at the `carl>` prompt and press Enter. Carl prints the local command list without starting a model turn or changing conversation history. Run terminal commands in a shell. The optional `carl-crew` entry appears when that executable is on the search path.
+
+Start a fresh Carl session after upgrading. A running process keeps its original command handlers.
+
 ## v1.2.0 Managed Carl jobs on a second Ollama server
 
 Managed Carl jobs can start in a transient service with a different environment from the launcher. To select a local server for a job, match the exact model in `~/.config/agent-bridge/profiles.yaml` with an entry in `~/.config/agent-bridge/model-hosts.json`.

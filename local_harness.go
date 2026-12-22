@@ -3291,7 +3291,7 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 		}
 	}
 	title(false)
-	fmt.Printf("Carl (%s, authenticated user session). Type /exit to leave.\n", s.Model)
+	fmt.Printf("Carl (%s, authenticated user session). Type / for commands or /exit to leave.\n", s.Model)
 	attentionTicker := time.NewTicker(60 * time.Second)
 	defer attentionTicker.Stop()
 	reading := false
@@ -3343,6 +3343,9 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 		}
 		line = strings.TrimSpace(line)
 		switch line {
+		case "/", "/help":
+			printCarlHelp(os.Stdout)
+			continue
 		case "/exit":
 			return nil
 		case "/clear":
