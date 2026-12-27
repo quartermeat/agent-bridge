@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v1.6.0 Terminal Carl responds to context pressure
+
+Start a fresh interactive Carl session to hear the new cues. Carl signals strain and frustration as the conversation fills and favors shorter answers when space is tight. At peak pressure he can keep a short in-memory note about a completed exchange and trim older history. He signals relief when room returns. See [how Carl handles a long conversation](OLLAMA-HARNESS.md#how-carl-handles-a-long-conversation) for thresholds and reset behavior.
+
+The regression tests use simulated Ollama replies at 8,192 tokens. They check outgoing style instructions, the context budget, session notes and recovery. Actual phrasing and reply length depend on the model.
+
 ## v1.5.1 Carl answers when tool calls fill the context
 
 AB-040 occurred after five rounds of research on a short question. When a turn with tool calls no longer fits after compaction, Carl tries to answer using the evidence already gathered. Removing the tool definitions frees space for recent results while preserving the reply allowance. A successful fallback records a `loop_guard` event with category `context_budget`. Oversized initial requests still return a budget error.

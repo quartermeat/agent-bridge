@@ -95,6 +95,7 @@ type harnessSession struct {
 	HandoffLoaded                            bool
 	AttentionSeen                            map[string]string
 	AttentionProbe                           attentionProbeState
+	pressure                                 conversationPressure
 	Timers                                   *chatTimerQueue
 	NumCtx, NumThread, NumPredict, MaxRounds int
 	Think                                    *bool
@@ -2600,15 +2601,19 @@ func harnessMessageTokens(messages []harnessMessage) int {
 	return n
 }
 
-// Keep the system prefix and the current user turn. Remove complete older
-// exchanges before shortening tool results. Never orphan a tool response.
-func compactHarnessRequest(messages []harnessMessage, tools []map[string]any, limit int) ([]harnessMessage, int, error) {
+func harnessMessageBudget(tools []map[string]any, limit int) int {
 	budget := limit - min(limit/6, 2048) - 64
 	if len(tools) > 0 {
 		schema, _ := json.Marshal(tools)
 		budget -= (len(schema)+2)/3 + 8*len(tools)
 	}
-	excess := harnessMessageTokens(messages) - budget
+	return budget
+}
+
+// Keep the system prefix and the current user turn. Remove complete older
+// exchanges before shortening tool results. Never orphan a tool response.
+func compactHarnessRequest(messages []harnessMessage, tools []map[string]any, limit int) ([]harnessMessage, int, error) {
+	excess := harnessMessageTokens(messages) - harnessMessageBudget(tools, limit)
 	if excess <= 0 {
 		return messages, 0, nil
 	}
@@ -2632,6 +2637,14 @@ func compactHarnessRequest(messages []harnessMessage, tools []map[string]any, li
 	if removed > 0 {
 		result = append(result[:first], messages[keep:]...)
 	}
+	if trimHarnessTools(result, excess) > 0 {
+		return nil, 0, fmt.Errorf("Carl: request exceeds the %d-token context budget with reply space reserved; shorten the prompt or increase /context", limit)
+	}
+	return result, removed, nil
+}
+
+// Mutates only the request copy. Return the number of tokens still needed.
+func trimHarnessTools(result []harnessMessage, excess int) int {
 	for i, m := range result {
 		if excess <= 0 {
 			break
@@ -2648,10 +2661,7 @@ func compactHarnessRequest(messages []harnessMessage, tools []map[string]any, li
 		result[i].Content = strings.ToValidUTF8(m.Content[:prefix], "") + suffix
 		excess -= harnessMessageTokens([]harnessMessage{m}) - harnessMessageTokens(result[i:i+1])
 	}
-	if excess > 0 {
-		return nil, 0, fmt.Errorf("Carl: request exceeds the %d-token context budget with reply space reserved; shorten the prompt or increase /context", limit)
-	}
-	return result, removed, nil
+	return excess
 }
 
 func harnessCallKey(call harnessCall) string {
@@ -2903,6 +2913,9 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		if err != nil {
 			unlock()
 			return "", err
+		}
+		if s.pressureEnabled(callback) {
+			requestMessages, removed = s.pressureRequest(uncompacted, requestMessages, removed, harnessMessageBudget(tools, limit))
 		}
 		if removed > 0 && !callback {
 			// Session history begins with one permanent system message. Request-only
@@ -3531,7 +3544,7 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 		case "/exit":
 			return nil
 		case "/clear":
-			s.Messages = nil
+			s.clearConversation()
 			task = ""
 			title(false)
 			continue
@@ -3572,7 +3585,7 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 				continue
 			}
 			s.Model = candidate
-			s.Messages = nil
+			s.clearConversation()
 			s.ContextLimit = 0
 			title(false)
 			fmt.Fprintf(os.Stdout, "Carl: using %s\n", s.Model)

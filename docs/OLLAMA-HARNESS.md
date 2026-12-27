@@ -6,6 +6,23 @@ Run `carl` or `agent-bridge local` from a terminal. Before prompt files, model d
 
 Unattended callers use `carl -worker --prompt-file F` or pipe a prompt into `carl -worker`. Both produce one text response with the coder context limit (32768 tokens by default). The default model comes from the configured `ollama-std` coder profile; `--model` and `--context-limit` override those choices. Direct workers receive the supplied task text only. For a tool-using worker, use the existing bridge admission path, for example `agent-bridge start --agent carl --role coder --cwd WORKTREE --name NAME --prompt-file TASK.yaml --write` for an authorized local assignment. The grant enables host-user commands and files; the working directory is not a sandbox. Phone-originated launches use signed phone admission.
 
+## How Carl handles a long conversation
+
+In an interactive EPM chat, Carl estimates how much of the available conversation space is in use. He first sets aside the system instructions, tool definitions and reply allowance. The percentages below refer to what remains. They are estimates because models count tokens differently.
+
+| Space used | What changes |
+| --- | --- |
+| Below 55% at startup | Carl uses his usual tone. |
+| 55% | He says space is getting tight and favors short replies. |
+| 75% | He voices frustration about the space limit and gets more concise. |
+| 90% | He prioritizes the essential result and tries to make room by dropping complete older exchanges. |
+
+During ordinary fluctuations Carl waits for usage to fall ten percentage points below a threshold before stepping back down. This keeps a conversation near a threshold from triggering the same warning repeatedly. Clearing older exchanges can bring immediate relief. Your requested detail and format still take priority. If there is no room for a style cue without cutting the newest tool result, Carl keeps the evidence.
+
+When Carl drops older exchanges, he tries to retain a brief excerpt of a recent question and answer in memory. It can omit details. He uses it as background when it fits. He skips likely sensitive exchanges and excludes tool messages and private reasoning. The note disappears on `/clear`, a successful `/model` switch or exit. It costs no extra model call.
+
+These cues apply only to interactive chat. Automated jobs, timer callbacks and phone requests keep their existing behavior.
+
 ## Task v1 job gates
 
 For bridge jobs whose prompt begins with a `task: v1` envelope, Carl parses the structured `avoid` and `owns` fields. In an EPM job, `avoid: [commands]` or `avoid: [run_command]` omits `run_command` from every Ollama request's tool list. If the model emits that call anyway, Carl returns `error: run_command forbidden by task v1 avoid` before starting a shell; the attempted call and error remain in the private audit. A writable EPM job with `owns` can write or edit only an exact owned document path within its worktree. Relative and absolute paths, `..`, and existing symlinks resolve to the same canonical path for comparison. Wildcard ownership such as `docs/*.md` or `docs/**` grants no write permission; list concrete files instead. An in-worktree symlink to an owned file is accepted; a link escaping the worktree is refused. This is a per-call check, not a kernel sandbox, and concurrent filesystem changes can race path resolution. The worktree audit still checks the final diff. Coder jobs retain their existing file and command behavior; interactive Carl and prompts without a task v1 envelope retain their existing tool behavior.
