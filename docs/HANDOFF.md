@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v1.5.1 Carl answers when tool calls fill the context
+
+AB-040 occurred after five rounds of research on a short question. When a turn with tool calls no longer fits after compaction, Carl tries to answer using the evidence already gathered. Removing the tool definitions frees space for recent results while preserving the reply allowance. A successful fallback records a `loop_guard` event with category `context_budget`. Oversized initial requests still return a budget error.
+
+Restart interactive Carl to pick up the change. The regression test uses simulated Ollama responses at 8,192 tokens and checks that a further tool request cannot run during the final answer.
+
 ## v1.5.0 On-demand Agent Viewer
 
 On KDE X11 the viewer starts as a green pulse in the tray. The menu opens it and a tray click toggles it. Minimizing ends the dedicated terminal to release resources. Filters and scroll position reset on reopen. The monitor unit remains independent. Follow the installation steps in [the reference](REFERENCE.md#always-up-apps) and restart only the viewer after an upgrade.

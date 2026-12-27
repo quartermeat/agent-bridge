@@ -2846,6 +2846,7 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 	lastSpawnError := ""
 	spawnRepairOffered := false
 	seen := map[string]int{}
+	const answerNow = "Answer the user now using information already available. Do not call tools. State uncertainty plainly."
 	forceAnswer, emptyRetried := false, false
 	repairPending, repairAttempted := false, false
 	lastThinking := ""
@@ -2858,7 +2859,7 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		if forced && s.Tools == "read" && s.ToolSuccess == 0 {
 			forced = false
 		} else if forced && !forceAnswer {
-			s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: "Answer the user now using information already available. Do not call tools. State uncertainty plainly."})
+			s.Messages = append(s.Messages, harnessMessage{Role: "system", Content: answerNow})
 			forceAnswer = true
 			log.emit(harnessEvent{Event: "loop_guard", ErrorCategory: "iteration_limit"})
 		}
@@ -2886,7 +2887,19 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		if !forced && !callback && !s.DirectWorker {
 			tools = s.tools()
 		}
-		requestMessages, removed, err := compactHarnessRequest(requestMessages, tools, limit)
+		uncompacted := requestMessages
+		requestMessages, removed, err := compactHarnessRequest(uncompacted, tools, limit)
+		if err != nil && len(tools) > 0 && diagnostic.ToolCalls > 0 && (s.Tools != "read" || s.ToolSuccess > 0) {
+			// Reclaim the tool schemas for a final answer. Start from the original
+			// results so the newest evidence gets the full remaining budget.
+			tools = nil
+			forced, forceAnswer = true, true
+			final := append(slices.Clip(uncompacted), harnessMessage{Role: "system", Content: answerNow})
+			requestMessages, removed, err = compactHarnessRequest(final, nil, limit)
+			if err == nil {
+				log.emit(harnessEvent{Event: "loop_guard", ErrorCategory: "context_budget"})
+			}
+		}
 		if err != nil {
 			unlock()
 			return "", err
@@ -3029,6 +3042,10 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		}
 		if callback && strings.TrimSpace(message.Content) == "" {
 			return "", errors.New("timer callback returned an empty answer")
+		}
+		if forced {
+			// Never retain an unexecuted tool request in conversation history.
+			message.ToolCalls = nil
 		}
 		if !callback && (forced || len(message.ToolCalls) == 0) && (lastSpawnError != "" || len(s.spawnRequests) > 0 || explicitDelegation) {
 			if lastSpawnError == "" && len(s.spawnRequests) == 0 {

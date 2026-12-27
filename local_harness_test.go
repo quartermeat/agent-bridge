@@ -2353,6 +2353,72 @@ func TestHarnessContextBudget(t *testing.T) {
 	}
 }
 
+func TestHarnessToolBudgetFallback(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
+	const prompt = "You know anything about Verdant?"
+	s := harnessSession{Model: "m", Cwd: t.TempDir(), ContextLimit: 8192, Role: "epm",
+		HandoffLoaded: true, HandoffContext: strings.Repeat("h", 6600)}
+	requests, reads := 0, 0
+	fakeOllama(t, func(r *http.Request) (*http.Response, error) {
+		requests++
+		var body struct {
+			Tools    []any
+			Messages []harnessMessage
+			Options  struct {
+				NumCtx int `json:"num_ctx"`
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		msgs := body.Messages
+		if body.Options.NumCtx != 8192 || msgs[0].Content != s.Messages[0].Content || msgs[1].Content != prompt {
+			t.Fatal("context or prompt changed")
+		}
+		if len(body.Tools) == 0 {
+			if reads < 4 || harnessMessageTokens(msgs) > 8192-8192/6-64 {
+				t.Fatal("premature or oversized fallback", reads, harnessMessageTokens(msgs))
+			}
+			last := msgs[len(msgs)-2]
+			if last.Role != "tool" || !strings.Contains(last.Content, fmt.Sprintf("evidence %d", reads)) || msgs[len(msgs)-1].Role != "system" {
+				t.Fatal("missing latest evidence or answer instruction")
+			}
+			return harnessResponse(`{"message":{"role":"assistant","content":"Verdant is a game","tool_calls":[{"function":{"name":"list_files","arguments":{"path":"."}}}]},"done":true}`), nil
+		}
+		if requests > 8 {
+			t.Fatal("budget fallback never triggered")
+		}
+		var calls []string
+		for range 3 {
+			reads++
+			path := fmt.Sprintf("file%d", reads)
+			if err := os.WriteFile(filepath.Join(s.Cwd, path), []byte(fmt.Sprintf("evidence %d ", reads)+strings.Repeat("x", 3000)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, fmt.Sprintf(`{"function":{"name":"read_file","arguments":{"path":%q}}}`, path))
+		}
+		return harnessResponse(fmt.Sprintf(`{"message":{"role":"assistant","content":%q,"tool_calls":[%s]},"done":true}`, strings.Repeat("checking ", 52), strings.Join(calls, ","))), nil
+	})
+	got, err := s.turn(context.Background(), prompt, "http://ollama.test")
+	if err != nil || got != "Verdant is a game" || len(s.Messages[len(s.Messages)-1].ToolCalls) != 0 {
+		t.Fatal(got, err, requests)
+	}
+	events, _ := readHarnessEvents(t, state)
+	guards, executions := 0, 0
+	for _, e := range events {
+		if e.Event == "loop_guard" && e.ErrorCategory == "context_budget" {
+			guards++
+		}
+		if e.Event == "tool_start" {
+			executions++
+		}
+	}
+	if guards != 1 || executions != reads {
+		t.Fatal(guards, executions, reads)
+	}
+}
+
 func TestHarnessRejectsTruncatedCalls(t *testing.T) {
 	for _, end := range []string{`"done":true,"done_reason":"length"`, `"done":true,"prompt_eval_count":8176,"eval_count":16`, `"done":false`} {
 		t.Run(end, func(t *testing.T) {
