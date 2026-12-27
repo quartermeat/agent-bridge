@@ -17,8 +17,11 @@ agent-bridge speak --text 'Agent bridge is ready.'
 
 Install the binary and the four user units. The viewer belongs to the graphical session; the others run under the user manager.
 
+The optional tray viewer targets KDE Plasma on X11 with XEmbed support. Building it requires cgo, pkg-config and the X11 and XFixes development libraries. Install xfce4-terminal, xprop and xdotool for on-demand viewing.
+
 ```bash
 go build -o ~/.local/bin/agent-bridge .
+go build -o ~/.local/bin/agent-bridge-viewer ./cmd/viewer-tray
 for unit in monitor launcher viewer local-model; do
   install -Dm644 "packaging/agent-bridge-${unit}.service" "$HOME/.config/systemd/user/agent-bridge-${unit}.service"
 done
@@ -27,7 +30,9 @@ systemctl --user daemon-reload
 systemctl --user enable --now agent-bridge-monitor.service agent-bridge-launcher.service agent-bridge-local-model.service agent-bridge-viewer.service
 ```
 
-`agent-bridge-monitor.service` samples activity; `agent-bridge-launcher.service` handles launch requests; `agent-bridge-viewer.service` runs `watch` in an XFCE terminal; `agent-bridge-local-model.service` keeps the launcher's EPM model loaded in Ollama. The model defaults to `AGENT_BRIDGE_LAUNCHER_MODEL` or `qwen3-coder:30b`; configure Ollama and pull the model first. The local-model unit retries with backoff until Ollama is available, regardless of whether Ollama starts before or after the user unit. `systemctl --user stop agent-bridge-viewer.service` closes the viewer window. The Agent Viewer app-menu entry restarts it. Disable a unit with `systemctl --user disable --now UNIT.service` and enable it again with `systemctl --user enable --now UNIT.service`.
+Click the green pulse icon to toggle Agent Viewer or open it from the application menu. Minimizing, closing or pressing `q` ends the terminal session. Reopening starts a fresh view. The tray waits for events while hidden. The separate monitor keeps sampling. After upgrading an existing installation, run `systemctl --user restart agent-bridge-viewer.service` to replace the old always-open viewer.
+
+`agent-bridge-monitor.service` samples activity; `agent-bridge-launcher.service` handles launch requests; `agent-bridge-viewer.service` runs `watch` on demand in an XFCE terminal; `agent-bridge-local-model.service` keeps the launcher's EPM model loaded in Ollama. The model defaults to `AGENT_BRIDGE_LAUNCHER_MODEL` or `qwen3-coder:30b`; configure Ollama and pull the model first. The local-model unit retries with backoff until Ollama is available, regardless of whether Ollama starts before or after the user unit. Disable a unit with `systemctl --user disable --now UNIT.service` and enable it again with `systemctl --user enable --now UNIT.service`.
 
 Wrap VRAM-heavy work with `agent-bridge local-model yield --reason 'FLUX render' -- render-command arg1 arg2`. This creates a private lease, unloads the model, waits up to 30 seconds for Ollama to report it gone, runs the command with inherited stdio, then releases the lease. Several renders can hold leases concurrently; stale leases from dead processes are ignored. The last lease re-pins when its command ends; the keep service also checks every 60 seconds by default. `agent-bridge local-model status --json` reports model, loaded/pinned/yielded state, leases, and VRAM bytes. During a yield the launcher waits up to its 30-second model verdict deadline, then escalates a request if the model remains unavailable.
 

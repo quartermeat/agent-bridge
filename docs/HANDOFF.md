@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v1.5.0 On-demand Agent Viewer
+
+On KDE X11 the viewer starts as a green pulse in the tray. The menu opens it and a tray click toggles it. Minimizing ends the dedicated terminal to release resources. Filters and scroll position reset on reopen. The monitor unit remains independent. Follow the installation steps in [the reference](REFERENCE.md#always-up-apps) and restart only the viewer after an upgrade.
+
+The Go lifecycle tests and desktop entry validation passed. Plasma registered the 24×24 icon. The hidden preview used 4.88 MiB with no measurable CPU increase over eight seconds. KDE activation worked with a simulated terminal, including reopen after minimize and duplicate prevention. The desktop was full, so real terminal placement and KWin minimize handling remain unverified.
+
 ## v1.4.0 Termux and workstation integration
 
 The Termux widget and activity hooks now share the workstation branch. The optional `ollama-phone` profile requires an explicit read-only coder request. Existing profile overrides must add the profile from `packaging/profiles.yaml` before use. Phone-originated PC jobs still require signed admission. See [the reference](REFERENCE.md) for worker restrictions. The watchdog and sample tasks are drafts.

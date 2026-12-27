@@ -257,10 +257,13 @@ The log shows `input guard watching` once it is connected. The unit sets `DISPLA
 
 ## Always-up apps
 
-The four user units are `agent-bridge-monitor` (fresh snapshots), `agent-bridge-launcher` (launch dispatcher), `agent-bridge-viewer` (XFCE terminal window), and `agent-bridge-local-model` (pinned EPM dispatcher model). Install the binary and units, then enable them:
+The four user units are `agent-bridge-monitor` (fresh snapshots), `agent-bridge-launcher` (launch dispatcher), `agent-bridge-viewer` (on-demand tray icon), and `agent-bridge-local-model` (pinned EPM dispatcher model). Install the binary and units, then enable them:
+
+The optional tray viewer targets KDE Plasma on X11 with XEmbed support. Building it requires cgo, pkg-config and the X11 and XFixes development libraries. Install xfce4-terminal, xprop and xdotool for on-demand viewing.
 
 ```bash
 go build -o ~/.local/bin/agent-bridge .
+go build -o ~/.local/bin/agent-bridge-viewer ./cmd/viewer-tray
 install -Dm644 packaging/agent-bridge-monitor.service ~/.config/systemd/user/agent-bridge-monitor.service
 install -Dm644 packaging/agent-bridge-launcher.service ~/.config/systemd/user/agent-bridge-launcher.service
 install -Dm644 packaging/agent-bridge-viewer.service ~/.config/systemd/user/agent-bridge-viewer.service
@@ -270,7 +273,9 @@ systemctl --user daemon-reload
 systemctl --user enable --now agent-bridge-monitor.service agent-bridge-launcher.service agent-bridge-local-model.service agent-bridge-viewer.service
 ```
 
-`systemctl --user stop agent-bridge-viewer.service` closes the window; its app-menu entry restarts it. Disable any unit across logins with `systemctl --user disable --now UNIT.service`. The local model defaults to `AGENT_BRIDGE_LAUNCHER_MODEL` or `qwen3-coder:30b`; its unit retries until Ollama is available. For GPU renders, wrap the command so the model unloads before rendering and the last lease re-pins it when the command ends:
+Click the green pulse icon to toggle Agent Viewer or open it from the application menu. Minimizing, closing or pressing `q` ends the terminal session. Reopening starts a fresh view. The tray waits for events while hidden. The separate monitor keeps sampling. After upgrading an existing installation, run `systemctl --user restart agent-bridge-viewer.service` to replace the old always-open viewer.
+
+Disable any unit across logins with `systemctl --user disable --now UNIT.service`. The local model defaults to `AGENT_BRIDGE_LAUNCHER_MODEL` or `qwen3-coder:30b`; its unit retries until Ollama is available. For GPU renders, wrap the command so the model unloads before rendering and the last lease re-pins it when the command ends:
 
 ```bash
 agent-bridge local-model yield --reason 'FLUX render' -- render-command arg1 arg2

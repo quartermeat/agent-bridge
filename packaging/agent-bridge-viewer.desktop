@@ -2,6 +2,7 @@
 Type=Application
 Name=Agent Viewer
 Comment=Open the Agent Bridge activity viewer
-Exec=systemctl --user restart agent-bridge-viewer.service
+Exec=sh -c "systemctl --user start agent-bridge-viewer.service && systemctl --user reload agent-bridge-viewer.service"
 Terminal=false
-Categories=Utility;System;
+Icon=utilities-system-monitor
+Categories=System;
