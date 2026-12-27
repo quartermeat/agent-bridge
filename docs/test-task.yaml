@@ -1,0 +1,9 @@
+# Draft only. Replace the illustrative paths before use.
+task: v1
+goal: add docblock before ensureGPU explaining Carl worker role in shared Ollama sessions
+owns: [/path/to/agent-bridge/models.go]
+avoid: []
+checks: [grep -q 'Carl' /path/to/agent-bridge/models.go && echo "ok" || echo "fail"]
+context: []
+complexity: quick
+detail: /path/to/agent-bridge/docs/test-task.md

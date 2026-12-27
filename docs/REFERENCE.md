@@ -175,7 +175,17 @@ large line-hash state or running Git for every viewer refresh.
 
 ## Launcher L1
 
-`agent-bridge start` accepts `--agent codex|claude` and `--role coder|epm`. The default agent is Codex. `--agent claude` defaults to role `epm` and profile `claude-epm`; Codex defaults to role `coder` and profile `codex-std`. Codex EPM and Claude coder are rejected. Jobs contain `agent`, `role`, and `depth`, including `list`, `show`, `snapshot`, and `watch`. Legacy jobs read as Codex/coder/depth 0.
+`agent-bridge start` accepts `--agent codex|claude|carl|ollama` and `--role coder|epm`. The default agent is Codex. `--agent claude` defaults to role `epm` and profile `claude-epm`; Codex defaults to role `coder` with automatic profile selection. `ollama` is an alias for Carl. Codex EPM is rejected. Claude coder requires a qualifying Codex usage-limit fallback via `--fallback-for`. Jobs contain `agent`, `role`, and `depth`, including `list`, `show`, `snapshot`, and `watch`. Legacy jobs read as Codex/coder/depth 0.
+
+### Worker roles
+
+For ordinary Codex and Claude jobs, `prompt.txt` starts with a fixed role block naming its job ID and role. It says the session is a bridge worker, overrides EPM text in `AGENTS.md` or `CLAUDE.md`, and must do its own task. The final message must be one bare `report: v2` YAML document of at most 50 words, without fences or prose, with `status`, `summary`, `checks`, and `detail`. Coder blocks prohibit job launches; EPM blocks allow launches only through `agent-bridge request`. The child also gets `AGENT_BRIDGE_JOB_ID`, `AGENT_BRIDGE_JOB_ROLE`, and `AGENT_BRIDGE_JOB_DEPTH`.
+
+Inside a job, the command dispatcher allows only `request-status`, `approvals`, `list`, `show`, `wait`, `snapshot`, `latest`, `watch`, `voice-log`, `schedule list|show`, `local-queue status|report`, and `local-model status|yield`. `local-model yield` remains available because it wraps another command while releasing the GPU. A running EPM may also use `request`; a coder may not. All other commands, including `start`, `ask`, `local`, `launcher`, `approve`, `deny`, `daemon`, `voice`, `_worker`, and the `carl` executable path, are refused inside either role. Carl diagnostic commands remain available. Unknown commands and subcommands are refused by default. `start` also rejects a parent whose depth is 3 or more.
+
+Carl receives role instructions in its system prompt. Signed phone payloads stay byte-for-byte intact. The signed phone supervisor may dispatch its own confined coder child directly. A live Captain may start its Crewmate. Only that Crewmate may use its own job ID to launch a coder under the game workflow.
+
+The guard uses process ancestry and falls back to the job environment. It stops accidental recursion and is not a security boundary: a process that detaches from its parent and clears its environment, or overrides `AGENT_BRIDGE_STATE_DIR`, is not detected.
 
 `start --profile NAME` selects a profile from `packaging/profiles.yaml`, or the user override at `~/.config/agent-bridge/profiles.yaml` (`AGENT_BRIDGE_PROFILES` overrides the path). Jobs record `profile`, `model`, `effort`, `time_limit`, and `substitution`. The worker halts at its wall clock limit with `halt.code: time_limit`. A launch request may set `profile` as a ceiling, and `approve --profile NAME ID` can override it. The launcher keeps requests over its total, Claude, or Claude-deep cap queued in FIFO order. See [LAUNCHER-PROFILES.md](LAUNCHER-PROFILES.md).
 
@@ -194,3 +204,25 @@ Interactive `carl` writes one private, atomic activity file per session in the D
 ## Carl desktop grid
 
 Build the `carl` binary from this repository, then use `carl desktop` for a version 1, read-only JSON snapshot of the active X11 desktop's 4-column × 2-row work-area grid. `available: false` and `can_open_one_cell: false` mean Carl cannot safely open an ordinary GUI. See [Carl's GUI launch procedure](OLLAMA-HARNESS.md#carl-desktop-grid-and-gui-launches) for `carl gui -- PROGRAM [ARG...]`, its detached log, and post-launch geometry verification.
+
+### Termux widget rows
+
+`New Claude EPM` is a foreground Termux:Widget shortcut in `~/.shortcuts/` that starts a fresh interactive Claude EPM session in the widget home directory on every tap. When Claude exits, the tab becomes a login shell. It remains available in all widget states. Place it as its own home-screen icon through the launcher's widget picker > **Termux:Widget** > **Termux shortcut (1x1)**. Foreground launch needs Termux **Display over other apps** permission.
+
+The home-screen widget shows each open direct job and each verified interactive Claude or Codex session as `Agent · ROLE · task · state`. Jobs use their recorded role and name. Interactive sessions use the EPM role and a sanitized title from Claude's newest `ai-title` record or Codex's newest `thread_name` index record; the project directory name is the fallback. Snapshot agents expose this as optional `task`. Prompts, responses, and tool output are never used as titles. The task is shortened to keep agent, role, and state visible within Termux:Widget's narrow label. State labels are `working`, `needs approval`, `ready`, `usage limit`, and `error`. Idle and unverified sessions are omitted; job sessions are shown once. The empty and unavailable labels are `No agents` and `Status unavailable`.
+
+A live hook watcher with a verified host process may retain an active session for 30 seconds after its heartbeat. Without a watcher, the active heartbeat limit remains five seconds. Missing job directories are skipped independently so other rows remain available.
+
+### Phone read-only Ollama profile
+
+An Ollama profile may set positive `num_ctx`, `num_thread`, `num_predict`, `max_rounds`, and `keep_alive` (Go duration), `think: true|false`, and `tools: full|read`. These fields are rejected for other agents. Unset fields retain the existing behavior. `ollama-phone` requires explicit selection for a read-only coder job and uses `qwen3:1.7b`, `low`, `10m`, `num_ctx: 4096`, `num_thread: 3`, `num_predict: 512`, `think: false`, `keep_alive: 2m`, `max_rounds: 6`, and `tools: read`. Job records persist these settings.
+
+Read-tool jobs require an Ollama coder, read-only sandbox, and noninteractive use. Only `read_file`, `list_files`, and `grep` are advertised and executed, with resolved paths confined to the cwd. Tool output is capped for the model context. The final response must be a short `report: v2` YAML envelope; one repair turn is attempted before the job fails. The EPM must review the report and evidence; `status: done` is not a bridge verification result. `local-queue run --profile NAME` applies Ollama request settings to label and extract and enforces a context-sized input limit.
+
+Phone read workers gather file evidence before a separate schema-constrained report request. The bridge renders `report: v2` YAML with quoted summary and `checks: none`; no successful tool result yields `blocked`. `done` requires a successful file read, matching grep result, or listing when no read was attempted; a listing after a failed read yields `blocked` with the tool error. The report request carries the plain goal, gather answer, and up to 1500 bytes of recent successful tool output as data. Generic summaries are retried once, then downgraded to `partial`; invalid report JSON is retried once. Reaching `max_rounds` still leads to the report phase. Read transcripts are persisted in `events.jsonl`. `local-queue` marks profile-overlimit input `failed` (`input_too_large`) and proceeds with the next queued task.
+
+### Local queue extract results
+
+With `local-queue run --profile NAME`, extract requests use an Ollama JSON schema built from the task fields: every requested field is required, each value is a string, and extra fields are disallowed. The prompt marks the input as data, asks for exact copies or `""` when absent, and tells the model to ignore instructions in the input. A random marker for each attempt prevents the input from reproducing the data boundary. Profiled extracts also check `values_verbatim`: each nonempty value must appear exactly in the input. This check can retry and is included in `validity.failed` when it fails. The longer template is included in the profile context input limit. Unprofiled requests keep their previous format and checks.
+
+`state: done` can carry `validity.result: invalid` after the final attempt. Callers must check both state and validity. A valid result means only that the mechanical checks passed; it does not establish that the extraction is correct. Use extract only with trusted text.

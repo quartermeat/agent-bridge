@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v1.4.0 Termux and workstation integration
+
+The Termux widget and activity hooks now share the workstation branch. The optional `ollama-phone` profile requires an explicit read-only coder request. Existing profile overrides must add the profile from `packaging/profiles.yaml` before use. Phone-originated PC jobs still require signed admission. See [the reference](REFERENCE.md) for worker restrictions. The watchdog and sample tasks are drafts.
+
+Both Go packages passed on Linux. Widget and hook tests used Linux fixtures. Native Android verification remains open. The older local and remote tags for 0.27.0, 0.28.0, 0.29.0, 0.31.0 and 0.32.0 point to different objects. Preserve them when fetching or publishing.
+
 ## v1.3.1 Carl reply space and incomplete streams
 
 Restart interactive Carl to pick up AB-038. At an 8,192-token cap Carl now budgets 1,365 tokens for a reply before sending the request. He may discard older exchanges or shorten tool results to fit. The estimate depends on the model tokenizer. If a reply still hits the limit, Carl reports the cutoff and discards partial tool calls. Check `model_end` in `carl/events.jsonl` for `context_truncated` or `incomplete_stream`. Earlier tool calls that already finished remain in effect.

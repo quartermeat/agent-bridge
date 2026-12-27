@@ -717,6 +717,9 @@ func parseModelVerdict(body string, r launchRequest, fromJob bool) (modelVerdict
 			return v, errors.New("unknown or mismatched verdict profile")
 		}
 		ceiling := r.Profile
+		if p.Tools == "read" && (r.Profile != v.Profile || v.Role != "coder" || !r.ReadOnly) {
+			return v, errors.New("read tools require an explicit read-only coder profile")
+		}
 		if ceiling != "" && (profileRank(v.Profile) < 0 || profileRank(ceiling) < 0 || profileRank(v.Profile) > profileRank(ceiling)) {
 			return v, errors.New("verdict profile exceeds requested profile")
 		}
@@ -828,7 +831,11 @@ func dispatchLaunch(r launchRecord, v modelVerdict) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.Command(self, args...).CombinedOutput()
+	launchCmd := exec.Command(self, args...)
+	// The start process needs the marker to persist launcher metadata before a fast worker finishes.
+	// bridgeChildEnv removes it from the worker and nested model processes.
+	launchCmd.Env = append(os.Environ(), "AGENT_BRIDGE_LAUNCHER=launcher")
+	out, err := launchCmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("start: %w: %s", err, bytes.TrimSpace(out))
 	}

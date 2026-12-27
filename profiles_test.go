@@ -13,8 +13,9 @@ import (
 )
 
 func TestProfilesAndCeilings(t *testing.T) {
+	t.Setenv("AGENT_BRIDGE_PROFILES", "packaging/profiles.yaml")
 	profiles, err := loadProfiles()
-	if err != nil || len(profiles) != 10 || profiles["claude-epm"].TimeLimit != 3*time.Hour || profiles["ollama-epm"].Agent != "carl" {
+	if err != nil || len(profiles) != 11 || profiles["claude-epm"].TimeLimit != 3*time.Hour || profiles["ollama-epm"].Agent != "carl" {
 		t.Fatalf("profiles: %v %+v", err, profiles)
 	}
 	legacy, err := parseProfiles([]byte("profiles:\n  old-local:\n    agent: ollama\n    model: x\n    effort: low\n    time_limit: 1m\n"))
@@ -122,5 +123,22 @@ func TestLocalActivityAndPassiveModel(t *testing.T) {
 	read, err := loadTokenFeed()
 	if err != nil || read.Local != 5 {
 		t.Fatalf("feed: %+v %v", read, err)
+	}
+}
+
+func TestPhoneProfileRequiresExplicitOptIn(t *testing.T) {
+	t.Setenv("AGENT_BRIDGE_PROFILES", "packaging/profiles.yaml")
+	const verdict = `{"verdict":"approve","agent":"carl","role":"coder","profile":"ollama-phone","rationale":"x"}`
+	r := launchRequest{Agent: "auto", Role: "coder", ReadOnly: true}
+	if _, err := parseModelVerdict(verdict, r, true); err == nil {
+		t.Fatal("automatic phone selection")
+	}
+	r.Profile = "ollama-phone"
+	if _, err := parseModelVerdict(verdict, r, true); err != nil {
+		t.Fatal(err)
+	}
+	r.ReadOnly = false
+	if _, err := parseModelVerdict(verdict, r, true); err == nil {
+		t.Fatal("phone worker allowed writes")
 	}
 }
