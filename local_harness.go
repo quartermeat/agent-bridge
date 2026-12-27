@@ -3311,6 +3311,10 @@ func localHarnessCommandNamed(name string, args []string) error {
 }
 
 func runLocalHarness(name string, args []string, authenticate func() error) error {
+	return runLocalHarnessWithExec(name, args, authenticate, syscall.Exec)
+}
+
+func runLocalHarnessWithExec(name string, args []string, authenticate func() error, replace func(string, []string, []string) error) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	model := f.String("model", "", "Ollama model")
 	cwd := f.String("cwd", ".", "Working directory")
@@ -3543,6 +3547,12 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 			continue
 		case "/exit":
 			return nil
+		case "/restart":
+			if err := s.restartCarl(name, replace); err != nil {
+				fmt.Fprintln(os.Stderr, "Carl: restart failed:", err)
+				continue
+			}
+			return nil
 		case "/clear":
 			s.clearConversation()
 			task = ""
@@ -3561,6 +3571,10 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 				}
 				fmt.Println(mark, m)
 			}
+			continue
+		}
+		if fields := strings.Fields(line); len(fields) > 0 && fields[0] == "/restart" {
+			fmt.Println("Carl: use /restart without arguments.")
 			continue
 		}
 		if line == "/context" || strings.HasPrefix(line, "/context ") {

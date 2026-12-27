@@ -15,6 +15,7 @@ func printCarlHelp(out io.Writer) {
   /context N|auto      Set a token cap or restore automatic sizing
   /timer DURATION      Start a timer, e.g. /timer 5m
   /clear               Clear chat history
+  /restart             Reload Carl and authenticate again with a fresh chat
   /exit                Leave Carl`)
 
 	if _, err := exec.LookPath("carl"); err == nil {

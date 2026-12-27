@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v1.7.0 Restart from the Carl prompt
+
+Type `/restart` to pick up an installed update in the same terminal. The fresh chat keeps the model, working directory and context setting. Startup authentication still runs. Earlier versions need one manual relaunch. See [upgrading a running Carl](OLLAMA-HARNESS.md#upgrading-a-running-carl).
+
 ## v1.6.0 Terminal Carl responds to context pressure
 
 Start a fresh interactive Carl session to hear the new cues. Carl signals strain and frustration as the conversation fills and favors shorter answers when space is tight. At peak pressure he can keep a short in-memory note about a completed exchange and trim older history. He signals relief when room returns. See [how Carl handles a long conversation](OLLAMA-HARNESS.md#how-carl-handles-a-long-conversation) for thresholds and reset behavior.
