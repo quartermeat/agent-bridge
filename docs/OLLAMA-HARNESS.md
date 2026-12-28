@@ -6,6 +6,24 @@ Run `carl` or `agent-bridge local` from a terminal. Before prompt files, model d
 
 Unattended callers use `carl -worker --prompt-file F` or pipe a prompt into `carl -worker`. Both produce one text response with the coder context limit (32768 tokens by default). The default model comes from the configured `ollama-std` coder profile; `--model` and `--context-limit` override those choices. Direct workers receive the supplied task text only. For a tool-using worker, use the existing bridge admission path, for example `agent-bridge start --agent carl --role coder --cwd WORKTREE --name NAME --prompt-file TASK.yaml --write` for an authorized local assignment. The grant enables host-user commands and files; the working directory is not a sandbox. Phone-originated launches use signed phone admission.
 
+## Prompt editing requirements
+
+At an interactive `carl>` prompt, you must be able to correct a typed or dictated line before sending it. These controls must work inside the terminal without a model call.
+
+| Key | Required behavior |
+| --- | --- |
+| Left and Right | Move the cursor through the line without changing the text. |
+| Home and End | Jump to the beginning or end. |
+| Backspace and Delete | Remove the character before or at the cursor, respectively. |
+| Up and Down | Browse submitted prompts. Moving past the newest entry restores the unfinished draft. |
+| Enter | Submit the edited line. |
+
+Editing must preserve UTF-8 text and work across wrapped lines. Timer replies and attention notices must leave the draft available for editing. Recall history must stay bounded and in memory. Clear it on `/clear`, a successful model change, restart or exit. Authentication input must stay outside the editor. Piped input and unattended jobs must retain their existing behavior.
+
+To check draft recovery, submit a prompt, start typing a second one, press Up and then Down. The second line should return unchanged. Press Left and insert a character. Only the corrected text should reach Carl when you press Enter.
+
+Carl keeps up to 100 lines in the current terminal session. In terminals that support bracketed paste, embedded line breaks become spaces so you can review the text before submitting it. The editor counts one column per Unicode code point. Wide glyphs and combining marks can put the displayed cursor out of alignment.
+
 ## How Carl handles a long conversation
 
 In an interactive EPM chat, Carl estimates how much of the available conversation space is in use. He first sets aside the system instructions, tool definitions and reply allowance. The percentages below refer to what remains. They are estimates because models count tokens differently.

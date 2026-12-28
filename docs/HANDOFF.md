@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v1.8.0 Arrow keys at the Carl prompt
+
+Interactive Carl now supports editing before submission and recalling previous lines. Up retrieves an earlier line and Down past the newest entry restores the draft. The [prompt editing requirements](OLLAMA-HARNESS.md#prompt-editing-requirements) cover navigation, history, privacy and terminal behavior. Sessions running v1.7.0 can load the new version with `/restart`. Earlier versions require `/exit` followed by `carl` at the shell.
+
 ## v1.7.0 Restart from the Carl prompt
 
 Type `/restart` to pick up an installed update in the same terminal. The fresh chat keeps the model, working directory and context setting. Startup authentication still runs. Earlier versions need one manual relaunch. See [upgrading a running Carl](OLLAMA-HARNESS.md#upgrading-a-running-carl).

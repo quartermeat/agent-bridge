@@ -3468,18 +3468,20 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 	signals := make(chan os.Signal, 2)
 	signal.Notify(signals, os.Interrupt)
 	defer signal.Stop(signals)
+	prompt := newCarlPrompt(os.Stdin, os.Stdout)
+	defer prompt.end()
 	lines := make(chan string)
 	readNext := make(chan struct{})
+	defer close(readNext)
 	scanErrors := make(chan error, 1)
 	go func() {
-		scan := bufio.NewScanner(os.Stdin)
-		scan.Buffer(make([]byte, 4096), 1<<20)
 		for range readNext {
-			if !scan.Scan() {
-				scanErrors <- scan.Err()
+			line, err := prompt.read()
+			if err != nil {
+				scanErrors <- err
 				return
 			}
-			lines <- scan.Text()
+			lines <- line
 		}
 	}()
 	titled := harnessIsTTY(os.Stdout)
@@ -3496,12 +3498,26 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 	reading := false
 	for {
 		if !reading {
-			fmt.Print("carl> ")
+			if err := prompt.begin(); err != nil {
+				return err
+			}
 			readNext <- struct{}{}
 			reading = true
 		}
 		var line string
 		select {
+		case sig := <-prompt.signals:
+			switch sig {
+			case syscall.SIGWINCH:
+				prompt.resize()
+			case syscall.SIGTSTP:
+				if err := prompt.suspend(); err != nil {
+					return err
+				}
+			default:
+				return nil
+			}
+			continue
 		case <-signals:
 			return nil
 		case <-s.Timers.ready:
@@ -3515,9 +3531,11 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 				if !s.Timers.hasPending() {
 					continue
 				}
-				fmt.Println()
-				s.deliverTimers(ctx, base, signals)
-				fmt.Print("carl> ")
+				prompt.notify(&s, func(out io.Writer) bool {
+					fmt.Fprintln(out)
+					s.deliverTimers(ctx, base, signals)
+					return true
+				})
 				continue
 			}
 		case <-attentionTicker.C:
@@ -3527,18 +3545,20 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 			case line = <-lines:
 				reading = false
 			default:
-				if s.noticeAttention(ctx, os.Stdout) {
-					fmt.Print("carl> ")
-				}
+				prompt.notify(&s, func(out io.Writer) bool { return s.noticeAttention(ctx, out) })
 				continue
 			}
 		case err := <-scanErrors:
-			if err != nil {
-				s.publishActivity("error", "", false, false)
+			if errors.Is(err, io.EOF) {
+				return nil
 			}
+			s.publishActivity("error", "", false, false)
 			return err
 		case line = <-lines:
 			reading = false
+		}
+		if err := prompt.end(); err != nil {
+			return err
 		}
 		line = strings.TrimSpace(line)
 		switch line {
@@ -3555,6 +3575,7 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 			return nil
 		case "/clear":
 			s.clearConversation()
+			prompt.clearHistory()
 			task = ""
 			title(false)
 			continue
@@ -3600,6 +3621,7 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 			}
 			s.Model = candidate
 			s.clearConversation()
+			prompt.clearHistory()
 			s.ContextLimit = 0
 			title(false)
 			fmt.Fprintf(os.Stdout, "Carl: using %s\n", s.Model)

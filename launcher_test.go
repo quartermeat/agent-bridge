@@ -442,6 +442,12 @@ func TestClaudeWorkerFake(t *testing.T) {
 }
 
 func TestApproveLaunchesWorktree(t *testing.T) {
+	// Build before launchFixture changes HOME. Otherwise Go creates a
+	// read-only module cache inside the disposable launcher home.
+	bin := filepath.Join(t.TempDir(), "agent-bridge")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
 	r, _, home := launchFixture(t)
 	dir, err := spoolDir()
 	if err != nil {
@@ -469,10 +475,6 @@ func TestApproveLaunchesWorktree(t *testing.T) {
 	fake := filepath.Join(home, "fake-claude")
 	if err := os.WriteFile(fake, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"type\":\"result\",\"result\":\"done\"}'\n"), 0700); err != nil {
 		t.Fatal(err)
-	}
-	bin := filepath.Join(home, "agent-bridge")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
 	}
 	record, _ := json.Marshal(map[string]any{"id": "claude-live", "name": "Claude", "phase": "waiting", "sampledAt": time.Now().UTC()})
 	if err := os.WriteFile(filepath.Join(activity, "claude-live.json"), record, 0600); err != nil {

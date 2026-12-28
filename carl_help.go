@@ -8,6 +8,7 @@ import (
 
 func printCarlHelp(out io.Writer) {
 	fmt.Fprintln(out, `Carl chat commands
+  Left/Right edit the prompt. Up/Down recall prompts and restore your draft.
   / or /help           Show this list
   /models              List available models (* marks loaded models)
   /model NAME          Switch models and clear chat history
