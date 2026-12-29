@@ -3368,7 +3368,7 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 }
 
 func runLocalHarnessWithExec(name string, args []string, authenticate func() error, replace func(string, []string, []string) error) error {
-	return runCarlSession(name, args, authenticate, replace, carlSpeech{play: playSpeech})
+	return runCarlSession(name, args, authenticate, replace, carlSpeech{play: playCarlSpeech})
 }
 
 func runCarlSession(name string, args []string, authenticate func() error, replace func(string, []string, []string) error, speech carlSpeech) error {
@@ -3578,6 +3578,7 @@ func runCarlSession(name string, args []string, authenticate func() error, repla
 			case syscall.SIGWINCH:
 				prompt.resize()
 			case syscall.SIGTSTP:
+				speech.stop()
 				if err := prompt.suspend(); err != nil {
 					return err
 				}

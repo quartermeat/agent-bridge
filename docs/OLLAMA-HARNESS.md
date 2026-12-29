@@ -21,6 +21,10 @@ Speech starts off when Carl launches. Carl reads up to 4,096 bytes of the final 
 
 Carl uses FFmpeg's local Flite RMS voice and `paplay`. This feature leaves the microphone alone. Anyone nearby can hear spoken replies, so turn speech off before discussing private details.
 
+Interactive speech uses its own **Carl voice** playback stream at 100% of the synthesized signal. The speaker volume stays unchanged. If speech is silent, check the Carl stream in the audio mixer during playback. A generic `paplay` stream can inherit a saved volume of zero even when the player reports success.
+
+When Spotify is playing and `pactl` can identify its music stream, Carl briefly mutes that stream. He restores it when speech finishes, when you interrupt him or after eight seconds, whichever comes first. Already muted or paused music stays untouched. If Carl is forcibly killed during playback and Spotify stays silent, unmute Spotify in the audio mixer.
+
 ## Prompt editing requirements
 
 At an interactive `carl>` prompt, you must be able to correct a typed or dictated line before sending it. These controls must work inside the terminal without a model call.

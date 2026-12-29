@@ -91,7 +91,10 @@ func main() {
 func runAs(executable string, args []string) error {
 	if filepath.Base(executable) == "carl" {
 		if len(args) > 0 && args[0] == "speak" {
-			return run(args) // Same worker restrictions as agent-bridge speak.
+			if err := refuseWorkerCommand(args); err != nil {
+				return err
+			}
+			return carlSpeak(args[1:])
 		}
 		if len(args) > 0 && args[0] == "desktop" {
 			return carlDesktopCommand(args[1:], os.Stdout)

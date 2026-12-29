@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v1.9.1 Audible speech over Spotify
+
+The generic player stayed at 0% throughout a two-second probe. A separate Carl voice stream stayed at 100% through a spoken test. An open v1.9.0 Carl prompt calls the installed `carl speak` executable for each reply, so it can use the corrected stream immediately. To enable automatic Spotify muting, use `/restart`, authenticate for a fresh chat and enter `/voice on`. See [spoken replies](OLLAMA-HARNESS.md#spoken-replies) for timing and recovery.
+
 ## v1.9.0 Spoken replies at the Carl prompt
 
 Type `/restart` in an older Carl session to load the installed update and authenticate for a fresh chat. Then enter `/voice`. Carl says “It's Carl. Voice is on.” The same command turns speech off. See [spoken replies](OLLAMA-HARNESS.md#spoken-replies) for controls and playback limits.
