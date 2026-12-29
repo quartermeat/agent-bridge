@@ -1,5 +1,11 @@
 # Agent bridge handoff
 
+## v1.8.1 Keeping evidence from several file reads
+
+When Carl runs out of room for another tool request, he can answer using the evidence gathered so far. A large file could previously crowd out an earlier read. The final request now shares available space across the last three file reads in the current turn, then gives remaining space to the newest reads first. Omission notices still indicate partial results. Ordinary requests keep their existing behavior.
+
+Use `/restart` at a convenient stopping point to load an installed update. This starts a fresh chat and requires authentication.
+
 ## v1.8.0 Arrow keys at the Carl prompt
 
 Interactive Carl now supports editing before submission and recalling previous lines. Up retrieves an earlier line and Down past the newest entry restores the draft. The [prompt editing requirements](OLLAMA-HARNESS.md#prompt-editing-requirements) cover navigation, history, privacy and terminal behavior. Sessions running v1.7.0 can load the new version with `/restart`. Earlier versions require `/exit` followed by `carl` at the shell.

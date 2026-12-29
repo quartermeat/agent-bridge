@@ -2643,6 +2643,8 @@ func compactHarnessRequest(messages []harnessMessage, tools []map[string]any, li
 	return result, removed, nil
 }
 
+const toolOmission = "\n[tool result omitted in part to fit context; request a smaller range]"
+
 // Mutates only the request copy. Return the number of tokens still needed.
 func trimHarnessTools(result []harnessMessage, excess int) int {
 	for i, m := range result {
@@ -2652,16 +2654,56 @@ func trimHarnessTools(result []harnessMessage, excess int) int {
 		if m.Role != "tool" {
 			continue
 		}
-		const suffix = "\n[tool result omitted in part to fit context; request a smaller range]"
-		n := len(m.Content) - len(suffix)
+		n := len(m.Content) - len(toolOmission)
 		if n <= 0 {
 			continue
 		}
 		prefix := max(0, n-excess*3)
-		result[i].Content = strings.ToValidUTF8(m.Content[:prefix], "") + suffix
+		result[i].Content = strings.ToValidUTF8(m.Content[:prefix], "") + toolOmission
 		excess -= harnessMessageTokens([]harnessMessage{m}) - harnessMessageTokens(result[i:i+1])
 	}
 	return excess
+}
+
+// After pressure cues, redistribute only the space available to the three
+// latest reads. Compaction preserves the current turn, so its offsets from
+// the end still match the original final request (including answerNow).
+func shareFinalReadSpace(original, fitted []harnessMessage, budget int) {
+	type read struct{ index, need, grant int }
+	var reads []read
+	left := budget - harnessMessageTokens(fitted)
+	for i := len(fitted) - 1; i >= 0 && len(reads) < 3; i-- {
+		m := fitted[i]
+		if m.Role == "user" {
+			break
+		}
+		if m.Role != "tool" || m.ToolName != "read_file" {
+			continue
+		}
+		full := original[len(original)-len(fitted)+i]
+		minimum := full
+		if len(full.Content) > len(toolOmission) {
+			minimum.Content = toolOmission
+		}
+		base := harnessMessageTokens([]harnessMessage{minimum})
+		left += harnessMessageTokens(fitted[i:i+1]) - base
+		reads = append(reads, read{i, harnessMessageTokens([]harnessMessage{full}) - base, 0})
+		fitted[i] = full
+	}
+	// Share up to about 512 bytes per read, then favor newest first.
+	for range 171 {
+		for j := range reads {
+			if left > 0 && reads[j].grant < reads[j].need {
+				reads[j].grant++
+				left--
+			}
+		}
+	}
+	for _, r := range reads {
+		extra := min(left, r.need-r.grant)
+		left -= extra
+		trimHarnessTools(fitted[r.index:r.index+1], r.need-r.grant-extra)
+	}
 }
 
 func harnessCallKey(call harnessCall) string {
@@ -2898,13 +2940,14 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			tools = s.tools()
 		}
 		uncompacted := requestMessages
+		var final []harnessMessage
 		requestMessages, removed, err := compactHarnessRequest(uncompacted, tools, limit)
 		if err != nil && len(tools) > 0 && diagnostic.ToolCalls > 0 && (s.Tools != "read" || s.ToolSuccess > 0) {
 			// Reclaim the tool schemas for a final answer. Start from the original
-			// results so the newest evidence gets the full remaining budget.
+			// results to recover evidence lost during normal compaction.
 			tools = nil
 			forced, forceAnswer = true, true
-			final := append(slices.Clip(uncompacted), harnessMessage{Role: "system", Content: answerNow})
+			final = append(slices.Clip(uncompacted), harnessMessage{Role: "system", Content: answerNow})
 			requestMessages, removed, err = compactHarnessRequest(final, nil, limit)
 			if err == nil {
 				log.emit(harnessEvent{Event: "loop_guard", ErrorCategory: "context_budget"})
@@ -2916,6 +2959,9 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 		}
 		if s.pressureEnabled(callback) {
 			requestMessages, removed = s.pressureRequest(uncompacted, requestMessages, removed, harnessMessageBudget(tools, limit))
+		}
+		if final != nil {
+			shareFinalReadSpace(final, requestMessages, harnessMessageBudget(nil, limit))
 		}
 		if removed > 0 && !callback {
 			// Session history begins with one permanent system message. Request-only

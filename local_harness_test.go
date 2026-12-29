@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestReadOnlyBridgeRequest(t *testing.T) {
@@ -2353,6 +2354,40 @@ func TestHarnessContextBudget(t *testing.T) {
 	}
 }
 
+func TestShareFinalReadSpace(t *testing.T) {
+	first := strings.Repeat("雪", 1117) + "ab"
+	second := strings.Repeat("x", 16<<10) + "\n[tool result truncated]"
+	original := []harnessMessage{{Role: "system", Content: "system"}, {Role: "user", Content: "question"}}
+	for _, content := range []string{first, second, "module example"} {
+		var c harnessCall
+		c.Function.Name = "read_file"
+		original = append(original, harnessMessage{Role: "assistant", ToolCalls: []harnessCall{c}}, harnessMessage{Role: "tool", ToolName: "read_file", Content: content})
+	}
+	original = append(original, harnessMessage{Role: "system", Content: "answer now"})
+	for _, spare := range []int{0, 90, 600} {
+		fitted := append([]harnessMessage(nil), original...)
+		fitted[3].Content, fitted[5].Content = toolOmission, toolOmission
+		budget := harnessMessageTokens(fitted) + spare
+		fitted[5].Content = second
+		trimHarnessTools(fitted, harnessMessageTokens(fitted)-budget)
+		shareFinalReadSpace(original, fitted, budget)
+		if harnessMessageTokens(fitted) > budget || fitted[7].Content != "module example" || original[3].Content != first || original[5].Content != second {
+			t.Fatal("budget, short read or history changed", spare)
+		}
+		for _, i := range []int{3, 5} {
+			content := fitted[i].Content
+			prefix, clipped := strings.CutSuffix(content, toolOmission)
+			if !clipped || !utf8.ValidString(prefix) || !strings.HasPrefix(original[i].Content, prefix) || len(prefix) < min(500, spare) {
+				t.Fatal("invalid read prefix", spare, i, len(prefix))
+			}
+			t.Logf("%d spare tokens, read %d retained %d prefix bytes", spare, i, len(prefix))
+		}
+		if spare == 600 && len(fitted[5].Content) <= len(fitted[3].Content) {
+			t.Fatal("newer read should receive remaining space")
+		}
+	}
+}
+
 func TestHarnessToolBudgetFallback(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("AGENT_BRIDGE_STATE_DIR", state)
@@ -2381,8 +2416,14 @@ func TestHarnessToolBudgetFallback(t *testing.T) {
 				t.Fatal("premature or oversized fallback", reads, harnessMessageTokens(msgs))
 			}
 			last := msgs[len(msgs)-2]
-			if last.Role != "tool" || !strings.Contains(last.Content, fmt.Sprintf("evidence %d", reads)) || msgs[len(msgs)-1].Role != "system" {
+			if last.Role != "tool" || last.Content != fmt.Sprintf("evidence %d ", reads) || msgs[len(msgs)-1].Role != "system" {
 				t.Fatal("missing latest evidence or answer instruction")
+			}
+			for back := 1; back <= 2; back++ {
+				m := msgs[len(msgs)-2-back]
+				if m.ToolName != "read_file" || !strings.HasPrefix(m.Content, fmt.Sprintf("evidence %d ", reads-back)) || len(m.Content) < 500 || !utf8.ValidString(m.Content) {
+					t.Fatalf("read %d lost its prefix (%d bytes)", reads-back, len(m.Content))
+				}
 			}
 			return harnessResponse(`{"message":{"role":"assistant","content":"Verdant is a game","tool_calls":[{"function":{"name":"list_files","arguments":{"path":"."}}}]},"done":true}`), nil
 		}
@@ -2393,7 +2434,14 @@ func TestHarnessToolBudgetFallback(t *testing.T) {
 		for range 3 {
 			reads++
 			path := fmt.Sprintf("file%d", reads)
-			if err := os.WriteFile(filepath.Join(s.Cwd, path), []byte(fmt.Sprintf("evidence %d ", reads)+strings.Repeat("x", 3000)), 0600); err != nil {
+			content := fmt.Sprintf("evidence %d ", reads)
+			switch reads % 3 {
+			case 1:
+				content += strings.Repeat("a", 3353-len(content))
+			case 2:
+				content += strings.Repeat("x", 21274-len(content))
+			}
+			if err := os.WriteFile(filepath.Join(s.Cwd, path), []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}
 			calls = append(calls, fmt.Sprintf(`{"function":{"name":"read_file","arguments":{"path":%q}}}`, path))
