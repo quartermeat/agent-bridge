@@ -6,6 +6,21 @@ Run `carl` or `agent-bridge local` from a terminal. Before prompt files, model d
 
 Unattended callers use `carl -worker --prompt-file F` or pipe a prompt into `carl -worker`. Both produce one text response with the coder context limit (32768 tokens by default). The default model comes from the configured `ollama-std` coder profile; `--model` and `--context-limit` override those choices. Direct workers receive the supplied task text only. For a tool-using worker, use the existing bridge admission path, for example `agent-bridge start --agent carl --role coder --cwd WORKTREE --name NAME --prompt-file TASK.yaml --write` for an authorized local assignment. The grant enables host-user commands and files; the working directory is not a sandbox. Phone-originated launches use signed phone admission.
 
+## Spoken replies
+
+At the `carl>` prompt, type `/voice` to hear a short confirmation. Ask a question as usual. Carl prints the answer and reads it aloud through the default audio output. Submitting another line stops playback.
+
+| Command | Effect |
+| --- | --- |
+| `/voice` | Toggle speech for this chat |
+| `/voice on` | Enable spoken replies |
+| `/voice off` | Stop playback and disable speech |
+| `/voice status` | Show whether speech is enabled |
+
+Speech starts off when Carl launches. Carl reads up to 4,096 bytes of the final reply, skips fenced code blocks and stops playback after three minutes. The complete answer remains on screen. Tool output, progress messages and errors stay silent.
+
+Carl uses FFmpeg's local Flite RMS voice and `paplay`. This feature leaves the microphone alone. Anyone nearby can hear spoken replies, so turn speech off before discussing private details.
+
 ## Prompt editing requirements
 
 At an interactive `carl>` prompt, you must be able to correct a typed or dictated line before sending it. These controls must work inside the terminal without a model call.

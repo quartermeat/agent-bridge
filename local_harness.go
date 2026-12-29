@@ -61,6 +61,7 @@ type harnessMessage struct {
 	ToolName  string        `json:"tool_name,omitempty"`
 }
 type harnessSession struct {
+	replyForSpeech                           string // Only a final model answer, never a diagnostic or worker receipt.
 	PhoneCommission                          bool
 	PhonePrompt                              bool
 	RelayAssignment                          *relayAssignment
@@ -2831,6 +2832,7 @@ func (s *harnessSession) ensureHistory(prompt string) {
 }
 
 func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, callback bool) (answer string, turnErr error) {
+	s.replyForSpeech = ""
 	if s.Tools == "read" && (s.Interactive || s.Write || s.Role != "coder" || s.PhonePrompt) {
 		return "", errors.New("read tools require a noninteractive read-only coder job")
 	}
@@ -3106,7 +3108,9 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			// Never retain an unexecuted tool request in conversation history.
 			message.ToolCalls = nil
 		}
+		modelReply := !callback && len(message.ToolCalls) == 0
 		if !callback && (forced || len(message.ToolCalls) == 0) && (lastSpawnError != "" || len(s.spawnRequests) > 0 || explicitDelegation) {
+			modelReply = false
 			if lastSpawnError == "" && len(s.spawnRequests) == 0 {
 				lastSpawnError = "The model supplied no spawn_agent call."
 				spawnFailures = 1
@@ -3179,6 +3183,9 @@ func (s *harnessSession) turnMode(ctx context.Context, prompt, base string, call
 			}
 			if s.Output != nil {
 				fmt.Fprintln(s.Output, message.Content)
+			}
+			if modelReply && s.Interactive {
+				s.replyForSpeech = message.Content
 			}
 			return message.Content, nil
 		}
@@ -3361,6 +3368,10 @@ func runLocalHarness(name string, args []string, authenticate func() error) erro
 }
 
 func runLocalHarnessWithExec(name string, args []string, authenticate func() error, replace func(string, []string, []string) error) error {
+	return runCarlSession(name, args, authenticate, replace, carlSpeech{play: playSpeech})
+}
+
+func runCarlSession(name string, args []string, authenticate func() error, replace func(string, []string, []string) error, speech carlSpeech) error {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	model := f.String("model", "", "Ollama model")
 	cwd := f.String("cwd", ".", "Working directory")
@@ -3515,6 +3526,7 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 	signal.Notify(signals, os.Interrupt)
 	defer signal.Stop(signals)
 	prompt := newCarlPrompt(os.Stdin, os.Stdout)
+	defer speech.stop()
 	defer prompt.end()
 	lines := make(chan string)
 	readNext := make(chan struct{})
@@ -3552,6 +3564,15 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 		}
 		var line string
 		select {
+		case err := <-speech.done:
+			speech.finish()
+			if err != nil {
+				prompt.notify(&s, func(out io.Writer) bool {
+					fmt.Fprintln(out, "\nCarl: voice playback failed. Check ffmpeg, paplay and audio output.", err)
+					return true
+				})
+			}
+			continue
 		case sig := <-prompt.signals:
 			switch sig {
 			case syscall.SIGWINCH:
@@ -3607,6 +3628,9 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 			return err
 		}
 		line = strings.TrimSpace(line)
+		if speech.submit(ctx, line, os.Stdout) {
+			continue
+		}
 		switch line {
 		case "/", "/help":
 			printCarlHelp(os.Stdout)
@@ -3696,6 +3720,7 @@ func runLocalHarnessWithExec(name string, args []string, authenticate func() err
 				s.publishActivity("error", "", false, false)
 				fmt.Fprintln(os.Stderr, err)
 			} else {
+				speech.say(ctx, s.replyForSpeech)
 				s.publishActivity("ready", "", false, false)
 			}
 		case <-signals:

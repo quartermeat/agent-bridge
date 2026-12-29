@@ -932,6 +932,13 @@ func limitedCommandOutput(cmd *exec.Cmd, limit int64) ([]byte, error) {
 	return b, cmd.Wait()
 }
 func speakVoice(ctx context.Context, text string, gainDB float64) error {
+	return playSpeech(ctx, text, speakVoiceArgs(gainDB))
+}
+
+func playSpeech(ctx context.Context, text string, args []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -941,7 +948,7 @@ func speakVoice(ctx context.Context, text string, gainDB float64) error {
 		return errors.New("private playback directory failed")
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.Command(self, speakVoiceArgs(gainDB)...)
+	cmd := exec.Command(self, args...)
 	cmd.Env = append(os.Environ(), "TMPDIR="+dir)
 	cmd.Stdin = strings.NewReader(text)
 	cmd.Stdout = io.Discard

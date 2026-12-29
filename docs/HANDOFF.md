@@ -1,5 +1,9 @@
 # Agent bridge handoff
 
+## v1.9.0 Spoken replies at the Carl prompt
+
+Type `/restart` in an older Carl session to load the installed update and authenticate for a fresh chat. Then enter `/voice`. Carl says “It's Carl. Voice is on.” The same command turns speech off. See [spoken replies](OLLAMA-HARNESS.md#spoken-replies) for controls and playback limits.
+
 ## v1.8.1 Keeping evidence from several file reads
 
 When Carl runs out of room for another tool request, he can answer using the evidence gathered so far. A large file could previously crowd out an earlier read. The final request now shares available space across the last three file reads in the current turn, then gives remaining space to the newest reads first. Omission notices still indicate partial results. Ordinary requests keep their existing behavior.

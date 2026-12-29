@@ -14,6 +14,7 @@ func printCarlHelp(out io.Writer) {
   /model NAME          Switch models and clear chat history
   /context             Show the current context cap
   /context N|auto      Set a token cap or restore automatic sizing
+  /voice [on|off|status]  Toggle spoken replies (starts off, no microphone)
   /timer DURATION      Start a timer, e.g. /timer 5m
   /clear               Clear chat history
   /restart             Reload Carl and authenticate again with a fresh chat
